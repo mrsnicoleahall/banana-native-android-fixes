@@ -90,6 +90,12 @@ Banana Native built from the base commit plus this patch. From the title screen 
 and the dorm scenes, about twelve minutes, the game draws correctly at 35 to 45 fps (60 in menus and movies). The
 picture above is the same line of the same scene in both runs. The run's log has no `[RED]` shader lines.
 
+The logs of both runs are in [`logs/persona3-reload-before-after-logs.zip`](logs/persona3-reload-before-after-logs.zip)
+(the lines that record text typed on the software keyboard are removed).
+
+The project's README lists this game with "Lighting issues on Turnip". This looks like the cause of what I saw; I can't
+say whether it is everything that note covers.
+
 ### What was not checked
 
 - Qualcomm's own driver. Only Turnip.
@@ -99,6 +105,9 @@ picture above is the same line of the same scene in both runs. The run's log has
 - Both the build comparison and the device run were made on a tree that also carried an unrelated change to the tools
   and the host (NVN2 push constant blocks, for another game). That change does not touch this file.
 - There is no synthetic unit test. The check was made on the game's own shaders, which cannot be shared.
+- The project's own test suites were not run against this patch alone. On the combined tree, the Python tests in
+  `dm/gfx/tests` gave 234 passed, 191 skipped and 42 not passing: 36 need the Metal compiler and 5 the lz4 module, which
+  this Mac lacks, and 1 progress-timing test timed out while a shader build was using every core.
 
 One line, `[RED] vk: texture buffers are not images yet`, appears once in both the before and the after run. This
 patch does not address it.
