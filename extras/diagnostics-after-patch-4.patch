@@ -1,0 +1,422 @@
+--- a/dm/gfx/vk_android/vka_draw.c
++++ b/dm/gfx/vk_android/vka_draw.c
+@@ -4245,6 +4245,80 @@
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+ }
+ 
++// ---------- The dispatch record (DM_VK_CRUMBS=2) ----------
++// What each compute program's last four dispatches were given, kept per program for the GPU hang report: the group counts (an indirect dispatch's as the CPU read them
++// when it was recorded, so the frame before's), each binding record, and for a guest memory binding its first 16 bytes as the CPU read them then and the sparse virtual
++// pool it lies in. A hang report names the dispatch the GPU did not get past; this says what that dispatch ran on, next to the same program's dispatches before it
++typedef struct { uint16_t binding; uint8_t what, desc, kind, flags, got; uint64_t addr, size, pool; uint32_t w[4]; } bb_bind;
++typedef struct { uint64_t crumb, frame, gen, vgen; int32_t g[3]; uint64_t ind; uint32_t ia[3]; uint8_t ind_ok, n; bb_bind b[32]; } bb_ent;
++typedef struct { uint64_t key, count, first; bb_ent e[4]; } bb_key;
++static bb_key g_bb[512]; static pthread_mutex_t g_bb_mu = PTHREAD_MUTEX_INITIALIZER;
++static bb_key *bb_find(uint64_t key, int make) {   // caller holds g_bb_mu
++    unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ull) >> 55);
++    for (unsigned i = 0; i < 512; i++) { bb_key *c = &g_bb[(h + i) & 511]; if (c->count && c->key == key) return c; if (!c->count) { if (make) c->key = key; return make ? c : NULL; } }
++    return NULL;
++}
++static void bb_note(uint64_t key, const p_dispatch *dp, uint64_t crumb, const vka_res *r, int n) {
++    uint64_t vka_frame(void); uint64_t nvn_sparse_at(uint64_t a, uint64_t *base, uint64_t *size); uint64_t vka_crumb_id(void); (void)crumb;
++    pthread_mutex_lock(&g_bb_mu);
++    bb_key *k = bb_find(key, 1);
++    if (k) {
++        if (!k->count) k->first = vka_frame();
++        bb_ent *e = &k->e[k->count++ & 3]; memset(e, 0, sizeof *e);
++        e->crumb = vka_crumb_id(); e->frame = vka_frame(); e->gen = vka_mem_gen(); e->vgen = vka_vpool_gen(); e->g[0] = dp->x; e->g[1] = dp->y; e->g[2] = dp->z; e->ind = dp->ind;
++        if (dp->ind) e->ind_ok = (uint8_t)cpu_read(dp->ind, e->ia, sizeof e->ia);
++        for (int i = 0; i < n && e->n < 32; i++) {
++            bb_bind *b = &e->b[e->n++]; b->binding = r[i].binding; b->what = r[i].what; b->desc = r[i].desc; b->kind = r[i].kind; b->flags = r[i].flags; b->addr = r[i].addr; b->size = r[i].size;
++            if (r[i].what == VKA_R_BUF && r[i].addr) { uint64_t base = 0, size = 0; b->got = (uint8_t)cpu_read(r[i].addr, b->w, sizeof b->w); if (nvn_sparse_at(r[i].addr, &base, &size)) b->pool = base; }
++            else if (r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG || r[i].what == VKA_R_TBUF) b->addr = (uint64_t)(uint32_t)r[i].tid;
++        }
++        // SPIKE DM_VK_BB_WATCH=<hex key> (restart; a diagnostic): what that shader's written storage memory holds as each dispatch is recorded (so: as the frame before left it),
++        // logged when its second word differs from the one logged last, 60 times at most
++        static uint64_t wk; static int wi, wn; static uint32_t wlast = 0xffffffffu;
++        if (!wi) { const char *q = getenv("DM_VK_BB_WATCH"); wi = 1; if (q && *q) wk = strtoull(q, NULL, 16); }
++        if (wk && wk == key && wn < 60) {
++            int first = 1;
++            for (int i = 0; i < n; i++) if (r[i].what == VKA_R_BUF && r[i].addr && r[i].desc == 7 && (r[i].flags & 1)) {
++                static uint32_t now[520]; int nw = cpu_read(r[i].addr, now, sizeof now) ? 520 : 0, nz = 0; char q[640]; size_t qn = 0; q[0] = 0;
++                if (first) { if (!nw || now[1] == wlast) break; wlast = now[1]; wn++; first = 0; }
++                for (int t = 0; t < 512; t++) nz += now[t] != 0;
++                for (int t = 0; t < 48 && qn + 10 < sizeof q; t++) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %08x", now[t]);
++                VLOG("watch %016llx frame %llu binding %u at %#llx (%d of the first 512 words not zero; [512..515] %08x %08x %08x %08x):%s", (unsigned long long)key, (unsigned long long)e->frame, r[i].binding,
++                     (unsigned long long)r[i].addr, nz, now[512], now[513], now[514], now[515], q);
++            }
++        }
++    }
++    pthread_mutex_unlock(&g_bb_mu);
++}
++void vka_draw_bb_dump(uint64_t key, uint64_t crumb, const char *which) {   // the hang report (vka_exec.c vka_crumbs_dump)
++    static const char *const wn[] = {"nothing", "memory", "c1", "support", "driver segment", "texture", "image", "buffer texture", "address table", "write log", "shared spill", "wide locks"};
++    pthread_mutex_lock(&g_bb_mu);
++    bb_key *k = bb_find(key, 0);
++    if (!k) { pthread_mutex_unlock(&g_bb_mu); VRED("GPU hang: dispatch record: %016llx (%s) was not recorded", (unsigned long long)key, which); return; }
++    int m = k->count < 4 ? (int)k->count : 4;
++    VRED("GPU hang: dispatch record of %016llx (%s): dispatched %llu times this run, first in frame %llu; its last %d, oldest first (a memory binding's words: its first 16 bytes as the CPU read them when the dispatch was recorded)",
++         (unsigned long long)key, which, (unsigned long long)k->count, (unsigned long long)k->first, m);
++    for (int j = 0; j < m; j++) {
++        const bb_ent *e = &k->e[(k->count - (uint64_t)m + (uint64_t)j) & 3]; char ia[96] = "";
++        if (e->ind) snprintf(ia, sizeof ia, " (indirect, arguments at %#llx: %s%u,%u,%u when recorded)", (unsigned long long)e->ind, e->ind_ok ? "" : "not readable ", e->ia[0], e->ia[1], e->ia[2]);
++        VRED("GPU hang:   frame %llu, crumb %llu%s: groups %d,%d,%d%s; placed memory generation %llu, virtual pools' %llu; %d bindings", (unsigned long long)e->frame, (unsigned long long)e->crumb,
++             e->crumb == crumb ? " (THIS ONE)" : "", e->g[0], e->g[1], e->g[2], ia, (unsigned long long)e->gen, (unsigned long long)e->vgen, e->n);
++        for (int i = 0; i < e->n; i++) { const bb_bind *b = &e->b[i]; char pl[64] = "", wd[64] = "";
++            if (b->pool) snprintf(pl, sizeof pl, " in virtual pool %#llx", (unsigned long long)b->pool);
++            if (b->what == VKA_R_BUF) { if (b->got) snprintf(wd, sizeof wd, " words %08x %08x %08x %08x", b->w[0], b->w[1], b->w[2], b->w[3]); else snprintf(wd, sizeof wd, " (not readable)"); }
++            VRED("GPU hang:     binding %u %s%s kind %u flags %#x: %s %#llx size %#llx%s%s", b->binding, b->what < 12 ? wn[b->what] : "?", b->desc == 7 ? " (storage)" : b->desc == 6 ? " (uniform)" : "", b->kind, b->flags,
++                 b->what == VKA_R_TEX || b->what == VKA_R_IMG || b->what == VKA_R_TBUF ? "texture ID" : "address", (unsigned long long)b->addr, (unsigned long long)b->size, pl, wd);
++            // The dispatch the GPU did not get past: what its storage memory holds now (the GPU writes guest memory in place), up to 520 words
++            if (e->crumb == crumb && b->what == VKA_R_BUF && b->desc == 7 && b->addr) {
++                static uint32_t now[520]; int nw = cpu_read(b->addr, now, sizeof now) ? 520 : cpu_read(b->addr, now, 256) ? 64 : 0, nz = 0; char q[640]; size_t qn = 0; q[0] = 0;
++                for (int t = 0; t < nw && t < 512; t++) nz += now[t] != 0;
++                for (int t = 0; t < nw && t < 48 && qn + 10 < sizeof q; t++) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %08x", now[t]);
++                if (nw == 520) qn += (size_t)snprintf(q + qn, sizeof q - qn, " ... [512..519] %08x %08x %08x %08x %08x %08x %08x %08x", now[512], now[513], now[514], now[515], now[516], now[517], now[518], now[519]);
++                VRED("GPU hang:       now (%d words read, %d of the first %d not zero):%s", nw, nz, nw < 512 ? nw : 512, nw ? q : " not readable");
++            } }
++    }
++    pthread_mutex_unlock(&g_bb_mu);
++}
+ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
+     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
+     if (!d->inited) vka_dstate_reset(d);
+@@ -4442,11 +4516,25 @@
+     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
+     first_store_record(writes, first_count);
+     vka_crumb(g_cb, CR_DISPATCH, sh[5]->key);   // DM_VK_CRUMBS=2
++    if (vka_crumbs_level() >= 2) bb_note(sh[5]->key, dp, 0, g_wk.r[5], g_wk.n[5]);   // the dispatch record, for the hang report
+     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
+     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
+         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
+-        else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
++        else { uint32_t gx = (uint32_t)dp->x;
++               // SPIKE DM_VK_DISPATCH_GROUPS_KEY=<n>:<hex key>[,…] or <n>:*128 (live; a diagnostic): those compute shaders' dispatches (*128: every subgroup shader's dispatch of
++               // 128,1,1 groups) run at most n groups in x
++               const char *gq = VKA_ENV_STR("DM_VK_DISPATCH_GROUPS_KEY");
++               if (gq && *gq) { char *e; uint32_t gn = (uint32_t)strtoul(gq, &e, 10); int hit = 0;
++                   if (gn && *e == ':') { const char *q = e + 1;
++                       if (!strcmp(q, "*128")) hit = dp->x == 128 && dp->y == 1 && dp->z == 1 && (sh[5]->e->flags & DMSH_VK_F_SUBGROUP);
++                       else for (; !hit && *q;) { char *e2; unsigned long long k = strtoull(q, &e2, 16); if (e2 == q) break; hit = k == sh[5]->key; q = *e2 == ',' ? e2 + 1 : e2; } }
++                   if (hit) { static uint64_t seen[16]; static int nseen; static uint32_t lastn; int fresh = 1;
++                       for (int t = 0; t < nseen; t++) if (seen[t] == sh[5]->key) fresh = 0;
++                       if (fresh && nseen < 16) { seen[nseen++] = sh[5]->key; VLOG("SPIKE: dispatches of %016llx (local %u,%u,%u, groups %d,%d,%d) run at most %u groups in x", (unsigned long long)sh[5]->key, sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], dp->x, dp->y, dp->z, gn); }
++                       if (gn != lastn) { lastn = gn; uint64_t vka_frame(void); VLOG("SPIKE: group limit %u from frame %llu", gn, (unsigned long long)vka_frame()); }
++                       if (gn < gx) gx = gn; } }
++               vk.vkCmdDispatch(g_cb, gx, (uint32_t)dp->y, (uint32_t)dp->z); }
+     }
+     disp_count(sh[5]->key, dp->caller, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
+     if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0)) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
+--- a/dm/gfx/vk_android/vka_ctl.c
++++ b/dm/gfx/vk_android/vka_ctl.c
+@@ -66,7 +66,7 @@
+                                         "DM_VK_WORKER_FRAMES", "DM_VK_TEST_HANG", "DM_LSFG_DLL", "DM_FPS", "NXHOST_VK_SELFTEST", "DM_CTL", "DM_VK_PREWARM", "DM_VK_PREWARM_MAX", "DM_VK_PREWARM_FILE", "DM_VK_PREWARM_ORDER", "DM_VK_PREWARM_HEAVY_LANES", "DM_VK_LC_GLOBAL",
+                                         "DM_VK_PSO_ASYNC", "DM_VK_SPV_OVERRIDE", "DM_VK_TL_HOST", "DM_VK_XFB", "DM_VK_KGSL_PERF", "DM_VK_ZSHARE_LINEAR", NULL};
+ // Switches the replay reads again after a change (VKA_ENV, or at use); a table, so the log line can say which kind a key is
+-static const char *const g_live[] = {"DM_VK_PICTURE_ASPECT", "DM_VK_SWAP_RB", "DM_VK_BIND_LOG", "DM_VK_SKIP_FS", "DM_VK_MESH_SKIP", "DM_VK_BISECT", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY",
++static const char *const g_live[] = {"DM_VK_DISPATCH_GROUPS_KEY", "DM_VK_PICTURE_ASPECT", "DM_VK_SWAP_RB", "DM_VK_BIND_LOG", "DM_VK_SKIP_FS", "DM_VK_MESH_SKIP", "DM_VK_BISECT", "DM_VK_DRAW_SKIP_KEY", "DM_VK_DISPATCH_SKIP", "DM_VK_DISPATCH_SKIP_KEY",
+                                      "DM_VK_DRAW", "DM_VK_VRS_COARSE", "DM_VK_VRS_RATE", "DM_VK_VRS_PASSES", "DM_VK_STATS", "DM_VK_HANG_S", "DM_VK_HANG_EXIT", "DM_VK_FRAME_RATE", "DM_VK_FRAME_RATE_HOLD", "DM_VK_PCACHE_SAVE_S", "DM_VK_PCACHE_PACE", "DM_VK_PCACHE_SAVE_SLOW_S", "DM_VK_PSO_WAIT_MS", "DM_VK_PSO_WAIT_FRAME_MS", "DM_VK_CS_WAIT_MS", "DM_VK_GPL_GIVEUP", "DM_VK_GPL_PROBE", "DM_VK_PREWARM_KEEP", "DM_VK_PRETRANSFORM", "DM_VK_FSR", "DM_VK_FSR_SHARP", "DM_VK_TEX_TRACK",
+                                      "DM_VK_CHUNK", "DM_VK_PASS_CLEARS", "DM_VK_DS_CLEAR_PASS", "DM_VK_PASS_KEEP", "DM_VK_DYN_FILTER", "DM_VK_PROF", "DM_VK_ROWS", "DM_VK_SYNCLOG", "DM_VK_UBWC", "DM_VK_IMG_UPGRADE", "DM_VK_DONE_LAST", "DM_VK_AFF_REPLAY", "DM_VK_AFF_ALL",
+                                      "DM_VK_NANSCAN_DUMP", "DM_VK_TEX_STATS", "DM_VK_TEX_STATS_LINES", "DM_VK_TEX_STATS_DRAWS", "DM_VK_TEX_STATS_TABLE", "DM_VK_RT_LOG", "DM_VK_RT_LOG_LINES", "DM_VK_VB_FILTER", "DM_VK_ENC_BATCH", "DM_VK_ENC_SPIN", "DM_VK_BAR_KEEP", "DM_VK_BAR_SCOPED", "DM_VK_UB_DEFER_OUTSIDE", "DM_VK_DRV_MEMO", "DM_VK_PUSH_DELTA", "DM_VK_UPLOAD_MT", "DM_VK_UPLOAD_MT_MIN",
+--- a/dm/gfx/vk_android/vka_pso.c
++++ b/dm/gfx/vk_android/vka_pso.c
+@@ -2716,6 +2716,16 @@
+         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 16) VLOG("compute pipeline %016llx not made in %d ms (DM_VK_CS_WAIT_MS): its dispatches are skipped until it is", (unsigned long long)cs->key, ms);
+     }
+     return done;
++}
++// SPIKE DM_VK_SPIKE_CS_PIN128=1 (restart; a diagnostic): a compute subgroup shader whose workgroup is at most 64 invocations is pinned to 128 lanes, not the library's 64
++// (it runs the same lanes either way: one subgroup, lanes below 64)
++static uint32_t spike_cs_pin(const vka_shader *cs) {
++    uint32_t pin = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
++    static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_SPIKE_CS_PIN128"); on = e && *e == '1'; }
++    if (on && pin == 64 && V.subgroup_max >= 128 && (uint32_t)cs->e->local[0] * cs->e->local[1] * cs->e->local[2] <= 64) {
++        static int nlog; if (nlog < 24) { nlog++; VLOG("SPIKE: compute shader %016llx (local %u,%u,%u) pinned to 128 lanes", (unsigned long long)cs->key, cs->e->local[0], cs->e->local[1], cs->e->local[2]); }
++        pin = 128; }
++    return pin;
+ }
+ static VkPipeline cs_obtain(vka_shader *cs, const vka_layout *lay, int prewarm, int *made, uint64_t umask, uint64_t smask, int frame) {
+     *made = 0; vka_pso_wait = 0;
+@@ -2755,7 +2765,7 @@
+         pc_open();
+         uint32_t smax = V.props.limits.maxComputeSharedMemorySize;
+         if (V.cache_ctl && !(smax && cs->e->shared > smax)) {   // the cache-only try (one over the shared memory limit: cs_build says why it is not made)
+-            uint32_t pin = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
++            uint32_t pin = spike_cs_pin(cs);
+             VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
+             int spill = 0; for (unsigned i = 0; i < cs->e->bind_count; i++) if (cs->b[i].kind == DMSH_VK_KIND_SHARED_SPILL) spill = 1;
+             VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .flags = (spill ? VK_PIPELINE_CREATE_DISPATCH_BASE_BIT : 0) | VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
+@@ -2786,7 +2796,7 @@
+ static void cs_build(gval *g, vka_shader *cs, const vka_layout *lay, VkShaderModule csm, uint64_t umask, uint64_t smask, int prewarm, int async) {
+     pc_open();
+     uint64_t t0 = now_ns();
+-    uint32_t pin = (cs->e->flags & DMSH_VK_F_SUBGROUP) ? vka_shader_sg_pin(DMSH_VK_STAGE_CS) : 0;
++    uint32_t pin = spike_cs_pin(cs);
+     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rsg = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, .requiredSubgroupSize = pin};
+     int spill = 0;   // shared memory in the spill buffer (vka_draw.c spill_dispatch): dispatched in parts with a base workgroup
+     for (unsigned i = 0; i < cs->e->bind_count; i++) if (cs->b[i].kind == DMSH_VK_KIND_SHARED_SPILL) spill = 1;
+--- a/dm/gfx/vk_android/vka_shlib.c
++++ b/dm/gfx/vk_android/vka_shlib.c
+@@ -247,6 +247,22 @@
+         static int nlog; if (nlog++ < 8) fprintf(stderr, "[dm] spv override: a module replaced by patched file %d (%zu -> %zu bytes)\n", i, no[i], np[i]);
+         return o;
+     }
++    return w;
++}
++
++// SPIKE DM_VK_SPIKE_NOBAR=1 (restart; a diagnostic): the subgroup-scope OpControlBarrier instructions are taken out of every library module as it is unpacked
++static uint32_t *spv_nobar(uint32_t *w, size_t *nb) {
++    static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_SPIKE_NOBAR"); on = e && *e == '1'; if (on) fprintf(stderr, "[dm] SPIKE: subgroup barriers are taken out of library modules\n"); }
++    if (!on) return w;
++    size_t n = *nb / 4, o = 5; uint32_t three[32]; int ns = 0, cut = 0;
++    for (size_t i = 5; i < n;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > n) return w;
++        if (op == 43 && len == 4 && w[i + 3] == 3 && ns < 32) three[ns++] = w[i + 2];
++        i += len; }
++    for (size_t i = 5; i < n;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; int drop = 0;
++        if (op == 224 && len == 4) for (int k = 0; k < ns; k++) if (three[k] == w[i + 1]) drop = 1;
++        if (drop) cut++; else { if (o != i) memmove(w + o, w + i, (size_t)len * 4); o += len; }
++        i += len; }
++    if (cut) { *nb = o * 4; static int nlog; if (nlog++ < 12) fprintf(stderr, "[dm] SPIKE: %d subgroup barriers taken out of a module (%zu words left)\n", cut, o); }
+     return w;
+ }
+ 
+@@ -260,7 +276,7 @@
+         if (ZSTD_isError(r) || r != m->size) { fail(err, errn, "zstd: %s (%zu of %u bytes)", ZSTD_isError(r) ? ZSTD_getErrorName(r) : "short frame", ZSTD_isError(r) ? 0 : r, m->size); free(w); return NULL; }
+     }
+     if (w[0] != 0x07230203u) { fail(err, errn, "not SPIR-V (first word %#x)", w[0]); free(w); return NULL; }
+-    size_t nb = m->size; w = spv_override(w, &nb);
++    size_t nb = m->size; w = spv_override(w, &nb); w = spv_nobar(w, &nb);
+     if (nbytes) *nbytes = nb;
+     return w;
+ }
+--- a/dm/gfx/vk_android/vka_dev.c
++++ b/dm/gfx/vk_android/vka_dev.c
+@@ -272,6 +272,11 @@
+     if (x_xfb) dext[ndext++] = VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME;
+     int x_comp = pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && has_ext(de, nde, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
+     if (x_comp) dext[ndext++] = VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME;
++    // SPIKE (DM_VK_MAX_RECONV, restart; 0 off): VK_KHR_shader_maximal_reconvergence, for the subgroup shaders' modules (vka_shader.c csm_mr)
++    const char *mr_env = getenv("DM_VK_MAX_RECONV");
++    int x_mr = has_ext(de, nde, VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME) && !(mr_env && !strcmp(mr_env, "0"));
++    if (x_mr) dext[ndext++] = VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME;
++    VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR fmr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MAXIMAL_RECONVERGENCE_FEATURES_KHR};
+     int x_ray = has_ext(de, nde, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                 has_ext(de, nde, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                 has_ext(de, nde, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+@@ -295,7 +300,7 @@
+     void *chain = placed ? &fmp : NULL;
+ #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
+     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
+-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_vrs, fvrs) LINK(x_pexec, fpexec) LINK(x_xfb, fxfb) LINK(x_comp, comp)
++    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_vrs, fvrs) LINK(x_pexec, fpexec) LINK(x_xfb, fxfb) LINK(x_comp, comp) LINK(x_mr, fmr)
+ #undef LINK
+     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
+     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
+@@ -304,6 +309,8 @@
+     if (x_ray) { fas.pNext = f13.pNext; frq.pNext = &fas; f13.pNext = &frq; }
+     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
+     V.image_compression_control = x_comp && comp.imageCompressionControl;
++    { extern int g_vka_max_reconv; g_vka_max_reconv = x_mr && fmr.shaderMaximalReconvergence;
++      VLOG("maximal reconvergence (SPIKE): extension %s, feature %s: subgroup modules %s the execution mode (DM_VK_MAX_RECONV=0 off)", x_mr ? "enabled" : mr_env ? "left off" : "not there", x_mr && fmr.shaderMaximalReconvergence ? "yes" : "no", g_vka_max_reconv ? "get" : "do not get"); }
+     V.rt_store = f2.features.shaderStorageImageWriteWithoutFormat;
+     V.ray_query = x_ray && fas.accelerationStructure && frq.rayQuery && f12.bufferDeviceAddress && VKA_ENV("DM_VK_RT", 0);
+     if (V.ray_query) {
+@@ -363,7 +370,7 @@
+     void vka_hostmem_install(void); vka_hostmem_install();   // the live objects counted (vka_hostmem.c): first, so the wrappers below call through it
+     if (V.xfb && !(vk.vkCmdBindTransformFeedbackBuffersEXT && vk.vkCmdBeginTransformFeedbackEXT && vk.vkCmdEndTransformFeedbackEXT)) V.xfb = 0;   // transform feedback (vka_tf.c)
+     fp_wrap_compiles();
+-    vka_shader_pfb_hook();   // (over the FPCR wrapper: the module it makes is the rewritten one)
++    vka_shader_pfb_hook(); { void vka_shader_mr_hook(void); vka_shader_mr_hook(); }   // (over the FPCR wrapper: the module it makes is the rewritten one)
+     if (V.vrs) {
+         V.cmd_fsr = (PFN_vkCmdSetFragmentShadingRateKHR)vk.vkGetDeviceProcAddr(V.dev, "vkCmdSetFragmentShadingRateKHR");
+         VkPhysicalDeviceFragmentShadingRatePropertiesKHR pv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR};
+--- a/dm/gfx/vk_android/vka_vpool.c
++++ b/dm/gfx/vk_android/vka_vpool.c
+@@ -30,6 +30,7 @@
+ int nvn_sparse_phys(uint64_t id, uint64_t a, uint32_t n, uint64_t *phys);
+ int nvn_sparse_dirty(uint64_t *a, uint64_t *n, int max, int *all);
+ uint64_t nvn_sparse_gen(void);
++int nvn_sparse_list(uint64_t *base, uint64_t *size, uint64_t *top, int max);
+ uint64_t vka_mem_gen(void);
+ uint64_t now_ns(void);
+ int vka_mem_seg(uint64_t a, uint64_t *hi, VkDeviceMemory *mem, uint64_t *off);   // vka_mem.c: the placed segment holding a: its end, memory, and a's offset in it
+@@ -220,7 +221,28 @@
+     uint64_t dt = now_ns() - t0;
+     if (dt > 20000000ull) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 16) VLOG("virtual pools: a look at the page tables took %.1f ms (%.1f MiB asked to be placed so far)", dt / 1e6, g_nplace_bytes / 1048576.0); }
+ }
++// The sparse pools that have no GPU side (a pool gets one at the first binding the replay resolves in it; an address a shader loads from a buffer and follows, raw
++// global memory, is not seen by the replay and finds no row for such a pool in the table): a line when a pool is armed, so a log shows what was out of reach until then
++static void unarmed_line(const char *when) {
++    uint64_t b[32], s[32], top[32]; int n = nvn_sparse_list(b, s, top, 32), k = 0, o = 0; char line[640] = "";
++    pthread_mutex_lock(&g_m);
++    for (int i = 0; i < n; i++) if (!q_at(b[i])) { k++; if (o < (int)sizeof line - 80) o += snprintf(line + o, sizeof line - (size_t)o, "%s%#llx+%#llx (mapped up to %llu MiB)", o ? ", " : "", (unsigned long long)b[i], (unsigned long long)s[i], (unsigned long long)(top[i] >> 20)); }
++    pthread_mutex_unlock(&g_m);
++    VLOG("virtual pools %s: %d sparse pools in all, %d without a GPU side%s%s", when, n, k, k ? ": " : "", line);
++}
++// DM_VK_VPOOL_EAGER=1 (diagnostic, read once): every sparse pool with a mapped page gets its GPU side at the next submission's start, not at the first binding in it
++static int arm(uint64_t addr);
++static int eager(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_VPOOL_EAGER"); v = e && *e ? atoi(e) : 0; if (v) VLOG("virtual pools: DM_VK_VPOOL_EAGER=%d (diagnostic: every sparse pool with a mapped page gets its GPU side at the next submission)", v); } return v; }
++static void arm_mapped(void) {
++    uint64_t b[32], s[32], top[32]; int n = nvn_sparse_list(b, s, top, 32);
++    for (int i = 0; i < n; i++) {
++        if (!top[i]) continue;
++        pthread_mutex_lock(&g_m); int have = q_at(b[i]) != NULL; pthread_mutex_unlock(&g_m);
++        if (!have) arm(b[i]);
++    }
++}
+ void vka_vpool_sync(int may_place) {
++    if (vka_vpool_on() && eager()) arm_mapped();
+     if (!atomic_load_explicit(&g_live, memory_order_relaxed)) return;
+     pthread_mutex_lock(&g_s);
+     if (nvn_sparse_gen() != g_seen_vp || (atomic_load(&g_pend_any) && (vka_mem_gen() != g_seen_mem || (may_place && !g_pend_placed)))) sync_locked(may_place, 0, 0);
+@@ -277,6 +299,7 @@
+         ok = 1;
+     }
+     pthread_mutex_unlock(&g_s);
++    if (ok) unarmed_line("after that one");
+     return ok;
+ }
+ uint64_t vka_vpool_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
+--- a/dm/gfx/vk_android/vka_exec.c
++++ b/dm/gfx/vk_android/vka_exec.c
+@@ -952,6 +952,7 @@
+     pthread_mutex_unlock(&g_crumb_mu);
+     crumb_fill(cb, (uint32_t)(id % CRUMB_N), (uint32_t)id);
+ }
++uint64_t vka_crumb_id(void) { return g_crumb_id; }   // the crumb recorded last (the replay thread, right after its vka_crumb)
+ void vka_crumb_present_ctx(uint64_t ticket, uint64_t frame, uint64_t fence) { if (vka_crumbs_level() < 1) return; g_pc_ticket = ticket; g_pc_frame = frame; g_pc_fence = fence; }
+ void vka_crumb_present(VkCommandBuffer cb, int pos, const char *stage) {   // the present thread only
+     if (!cb || vka_hung() || vka_crumbs_level() < 1) return;
+@@ -980,6 +981,11 @@
+     if (s.hi) {
+         VRED("GPU hang: breadcrumbs (DM_VK_CRUMBS=%d): the last crumb observed in host memory is %llu of %llu recorded (a lost device leaves mapped memory undefined, so this is what could be read, not proof of what ran)", g_crumb_lv, (unsigned long long)s.last, (unsigned long long)s.hi);
+         crumb_lines(&s, ring, w, CRUMB_N, 4, 24);
++        {   // what the dispatch the GPU did not get past ran on, and the one after it (vka_draw.c "The dispatch record")
++            void vka_draw_bb_dump(uint64_t key, uint64_t crumb, const char *which);
++            if (s.last && ring[s.last % CRUMB_N].kind == CR_DISPATCH) vka_draw_bb_dump(ring[s.last % CRUMB_N].key, s.last, "the last observed");
++            for (uint64_t i = s.last ? s.last + 1 : s.lo; i <= s.hi; i++) if (ring[i % CRUMB_N].kind == CR_DISPATCH) { vka_draw_bb_dump(ring[i % CRUMB_N].key, i, "the first not observed"); break; }
++        }
+     }
+     if (p.hi) {
+         char v[500];
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -4456,6 +4456,14 @@
+     g_vp_ndirty = 0; g_vp_dirty_all = 0;
+     pthread_mutex_unlock(&g_vp_mu);
+     return k;
++}
++// nvn_sparse_list: the sparse pools there are, by address: each one's own range and the highest mapped end so far (0: nothing mapped yet); the count, at most max
++int nvn_sparse_list(uint64_t *base, uint64_t *size, uint64_t *top, int max) {
++    pthread_mutex_lock(&g_vp_mu);
++    int n = 0;
++    for (int k = 0; k < g_nvp && n < max; k++) { const struct vpool *v = g_vp[k]; if (v->pool->vmode != 2) continue; base[n] = (uint64_t)(uintptr_t)v->base; size[n] = v->size; top[n] = v->top; n++; }
++    pthread_mutex_unlock(&g_vp_mu);
++    return n;
+ }
+ // Resolve one contiguous physical range for a Vulkan buffer binding. A hole or a different
+ // physical run ends the binding, since one VkBuffer cannot span both.
+--- a/dm/gfx/vk_android/vka_shader.c
++++ b/dm/gfx/vk_android/vka_shader.c
+@@ -103,8 +103,19 @@
+ static int runs_one_lane(uint64_t key, int stage) { return stage >= 0 && stage < 8 && (g_sg_one[stage] || one_lane_forced(key)); }   // single_lane rewrites its modules
+ static int one_lane_pick_base(const vka_shader *s) { return (s->e->flags & DMSH_VK_F_SUBGROUP) && one_lane_base() && runs_one_lane(s->key, s->e->stage); }
+ // The compute module variant a pipeline of s uses: DMSH_VK_MOD_SHUFFLE_LDS where the device takes it and the shader does not run as one lane, else the base
++// DM_VK_SHUFFLE_LDS_NOT (restart; a diagnostic): shader keys, comma-separated, that take the base module where the others take the workgroup-memory one
++static int lds_not(uint64_t key) {
++    static uint64_t k[8]; static int n = -1;
++    if (n < 0) { int m = 0; const char *q = getenv("DM_VK_SHUFFLE_LDS_NOT");
++        for (; q && *q && m < 8;) { char *e; uint64_t v = strtoull(q, &e, 16); if (e == q) break; if (v) k[m++] = v; q = *e ? e + 1 : e; }
++        if (m) VLOG("compute subgroup shuffles: %d shader key%s keep the base module (DM_VK_SHUFFLE_LDS_NOT)", m, m == 1 ? "" : "s");
++        n = m; }
++    for (int i = 0; i < n; i++) if (k[i] == key) return 1;
++    return 0;
++}
+ static int cs_variant(const vka_shader *s) {
+     if (g_shuffle_lds < 0) shuffle_plan();
++    if (lds_not(s->key)) return DMSH_VK_MOD_BASE;
+     if (s->e->stage != DMSH_VK_STAGE_CS || !g_shuffle_lds || !vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_SHUFFLE_LDS)) return DMSH_VK_MOD_BASE;
+     if (!one_lane_pick_base(s)) return DMSH_VK_MOD_SHUFFLE_LDS;
+     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t seen[32]; static int nseen; int fresh = 1;
+@@ -386,6 +397,45 @@
+     g_csm_next = vk.vkCreateShaderModule; vk.vkCreateShaderModule = csm_pfb;
+     g_dsm_next = vk.vkDestroyShaderModule; vk.vkDestroyShaderModule = dsm_pfb;
+ }
++// SPIKE: a module with subgroup operations asks for maximal reconvergence (SPV_KHR_maximal_reconvergence: OpExtension and OpExecutionMode MaximallyReconvergesKHR 6023)
++int g_vka_max_reconv;
++static PFN_vkCreateShaderModule g_csm_mr_next; static _Atomic uint64_t g_mr_n;
++static uint32_t *spv_max_reconv(const uint32_t *w, size_t n, size_t *on) {
++    if (n < 5 || w[0] != 0x07230203u) return NULL;
++    size_t i = 5, ext_at = 0, mode_at = 0; int sub = 0, ne = 0; uint32_t entry[8];
++    static const char xn[32] = "SPV_KHR_maximal_reconvergence";
++    while (i < n) { uint32_t op = w[i] & 0xffff, wc = w[i] >> 16; if (!wc || i + wc > n) return NULL;
++        if (op == 17) { if (wc > 1 && w[i + 1] >= 61 && w[i + 1] <= 66) sub = 1; ext_at = i + wc; }
++        else if (op == 10) { if (wc == 9 && !memcmp(&w[i + 1], xn, 32)) return NULL; ext_at = i + wc; }
++        else if (op == 11 || op == 14) { }
++        else if (op == 15) { if (wc > 2 && ne < 8) entry[ne++] = w[i + 2]; mode_at = i + wc; }
++        else if (op == 16 || op == 331) { if (wc > 2 && w[i + 2] == 6023) return NULL; mode_at = i + wc; }
++        else break;
++        i += wc; }
++    if (!sub || !ne || !ext_at || mode_at < ext_at) return NULL;
++    uint32_t *o = malloc((n + 9 + 3 * (size_t)ne) * 4); if (!o) return NULL;
++    size_t k = 0;
++    memcpy(o, w, ext_at * 4); k = ext_at;
++    o[k++] = 9u << 16 | 10; memcpy(&o[k], xn, 32); k += 8;
++    memcpy(&o[k], &w[ext_at], (mode_at - ext_at) * 4); k += mode_at - ext_at;
++    for (int e = 0; e < ne; e++) { o[k++] = 3u << 16 | 16; o[k++] = entry[e]; o[k++] = 6023; }
++    memcpy(&o[k], &w[mode_at], (n - mode_at) * 4); k += n - mode_at;
++    *on = k; return o;
++}
++static VkResult VKAPI_CALL csm_mr(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
++    size_t on = 0; uint32_t *o = g_vka_max_reconv && ci && ci->pCode && ci->codeSize >= 20 ? spv_max_reconv(ci->pCode, ci->codeSize / 4, &on) : NULL;
++    if (!o) return g_csm_mr_next(d, ci, a, m);
++    VkShaderModuleCreateInfo c2 = *ci; c2.codeSize = on * 4; c2.pCode = o;
++    VkResult r = g_csm_mr_next(d, &c2, a, m); free(o);
++    uint64_t nm = atomic_fetch_add(&g_mr_n, 1) + 1;
++    if (r) { VRED("maximal reconvergence (SPIKE): a module with the mode was refused (%d): made as it was", r); return g_csm_mr_next(d, ci, a, m); }
++    if (nm == 1 || !(nm & (nm - 1))) VLOG("maximal reconvergence (SPIKE): %llu subgroup modules made with the execution mode", (unsigned long long)nm);
++    return r;
++}
++void vka_shader_mr_hook(void) {
++    if (!vk.vkCreateShaderModule || vk.vkCreateShaderModule == csm_mr) return;
++    g_csm_mr_next = vk.vkCreateShaderModule; vk.vkCreateShaderModule = csm_mr;
++}
+ VkShaderModule vka_shader_pfb_pick(VkShaderModule m, int a2c, int alpha_func) {
+     if (!m) return m;
+     VkShaderModule r = m;
+@@ -535,9 +585,25 @@
+ static int primid_loc(const dmsh_vk_entry *e) {
+     for (primid_sh *p = atomic_load(&g_primid); p; p = p->next) if (&p->e == e) return p->loc;
+     return -1;
++}
++// A compute shader that waits on other workgroups (it reads shared memory atomically in a loop: vka_spv_cs_polls) is marked as needing every started workgroup to keep
++// running (vka_spv_cs_fair), and Turnip then runs its pipelines in the Adreno's round-robin compute mode. Monster Hunter Stories 3's culling passes are such shaders (128
++// workgroups share a work queue, and one with nothing to do polls until all are done; 7ee317abf6c8a876 the first): unmarked they never end on the Adreno 740 once about 14
++// workgroups hold work, and the GPU hangs as the world loads. DM_VK_CS_FAIR (restart): 1 on Turnip, 0 elsewhere; 0 / 1 to choose. A workgroup above 512 invocations is
++// left unmarked with a red line (vka_auto.h vka_cs_fair_on). Logged for the first few shaders
++static void cs_fair(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
++    if (e->stage != DMSH_VK_STAGE_CS) return;
++    int sw = VKA_ENV("DM_VK_CS_FAIR", V.driver_id == VK_DRIVER_ID_MESA_TURNIP);
++    if (!sw || !vka_spv_cs_polls(*w, *nb / 4)) return;
++    uint32_t inv = (uint32_t)e->local[0] * e->local[1] * e->local[2];
++    if (!vka_cs_fair_on(sw, inv)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("compute shader %016llx waits on other workgroups and its workgroup is %u invocations: not marked for fair scheduling (above 512 the driver refuses it); its dispatches may never end", (unsigned long long)key, inv); return; }
++    size_t on = 0; uint32_t *o = vka_spv_cs_fair(*w, *nb / 4, &on);
++    if (!o) return;
++    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("compute shader %016llx: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)", (unsigned long long)key);
++    free(*w); *w = o; *nb = on * 4;
+ }
+ // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
+-// a geometry shader's empty runs filled (gs_fill)
++// a geometry shader's empty runs filled (gs_fill), a compute shader that waits on other workgroups marked for fair scheduling (cs_fair)
+ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
+     { int pl = primid_loc(e); if (pl >= 0) key ^= VKA_MEMU_KEY_FS ^ (uint64_t)pl; }   // a primitive ID pixel shader: the profile's lists and the switches name its library key
+     if (e->stage == DMSH_VK_STAGE_FS) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth); done here, so libraries already on the phone get it too
+@@ -547,6 +613,7 @@
+     }
+     if (e->flags & DMSH_VK_F_SUBGROUP) { single_lane(key, e->stage, w, nb); quad_shuffle(key, e->stage, w, nb); }
+     gs_fill(key, e->stage, w, nb);
++    cs_fair(e, key, w, nb);
+     vka_tf_prep(key, w, nb);   // a transform feedback capture variant's words get their capture (vka_tf.c; a key of no variant, every library key among them: untouched)
+ }
+ // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated

@@ -7,7 +7,9 @@ Each patch comes with what it fixes, why, and how it was checked.
 Source only. There are no game files, shaders, packs, APKs or translator builds here, and none are needed to read or
 apply a patch.
 
-Base: the `android` branch at commit `1c702fc` (23 December 2026).
+Base: the `android` branch at commit `1c702fc` (23 December 2026). On 24 December the branch stood at `2023324652`: it had
+changed 10 of the 72 files these patches touch (docs and the two switch tables, `dm/games/README.md`, `game.py`,
+`vka_draw.c`, the host tests' Makefile) and none of the translator files. The patches are not rebased onto it.
 
 | # | Patch | Fixes | Checked on a device |
 |---|-------|-------|---------------------|
@@ -1046,7 +1048,18 @@ play: 17 fps standing at the field's start. I have not gone further than a few s
   `nvnWindowGetNumActiveTextures`, `nvnQueueBuilderGet{Control,Compute,Command}MemorySize`,
   `nvnCommandBufferSetFloatBlendClamp`.
 
-Whatever runs on the device next will be added here.
+**Status, 24 December 2026.** The work on this game stops here for now: at 17 fps it is not playable on this
+device, and the game is off it again. The patches, the logs and the measurements stay as they are. For whoever goes
+on, the breakdown under "The field is slow" above is the place to start.
+
+## Tools and extras
+
+- [`tools/`](tools/README.md): the scripts behind the numbers here (the log extractor that made the 24 December
+  extracts, GPU time by compute shader, the mesh batches' steps, two censuses of a shader library's subgroup
+  operations, the mesh layouts), and how to try another GPU driver on one game without touching the others.
+- [`extras/`](extras/README.md): the throwaway diagnostics that were compiled in while the world-load hang was
+  being found, as one patch against the tree after patch 4. Not a fix and not to be applied as it is; its dispatch
+  record for the GPU hang report may be worth lifting out.
 
 ## Licence
 
