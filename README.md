@@ -1004,8 +1004,14 @@ play: 17 fps standing at the field's start. I have not gone further than a few s
   - Ruled out besides: un-pinning the subgroup size (Turnip picks the wave size from the shader's register use and
     its workgroup size, `ir3_nir_set_threadsize` and `ir3_should_double_threadsize`), and the slow shuffle form in
     the mesh programs (0 or 1 shuffle each).
-  - Not tried: another Turnip build. Everything here is on the bundled `Turnip 27.0.0-R2`; upstream's README
-    measures large differences between Turnip builds on other chips.
+  - **Another Turnip build, tried once, is no faster.** Everything above is on `Turnip 27.0.0-R2` (Mesa
+    27.0.0-devel, git-2648b2059f). `Turnip v27.0.0-R4` (git-da3f9ea9b1, StevenMXZ's build of 13 Dec) on the same
+    app, library and place: 16.8 to 16.9 fps, and 58.3 ms of GPU time in a listed frame against 59.9 and 60.0 on R2
+    (passes 19.8 against 20.1 ms, dispatches 29.5 against 30.1, nothing recorded 8.6 against 8.9; medians of 25, 24
+    and 79 frames). That is under 3 % less GPU time, and the frame rates of runs on R2 alone differ by more (16.1 to
+    17.2 fps). The picture is right and all 982 start-up pipelines were made. R4 reports no mesh shaders on the
+    Adreno 740 either, so the mesh draws go through compute on both. Extract:
+    `logs/mhs3-first-field-patch8-turnip-r4.txt`. Other builds (Mr. Purple's among them) are not tried.
 - **Motion is unverified.** Every measurement and capture is of the ranger standing still.
 - **The picture brightens over the first seconds in the field.** Its mean brightness goes from about 105 to 118 (of
   255) over the first 8 seconds after arriving, with patch 8 and without it. I do not know whether that is the
