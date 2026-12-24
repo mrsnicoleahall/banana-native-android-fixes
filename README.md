@@ -14,6 +14,7 @@ Base: the `android` branch at commit `1c702fc` (23 December 2026).
 | 1 | [`0001-image-atomics-aligned-uniform-handle.patch`](patches/0001-image-atomics-aligned-uniform-handle.patch) | Compute shaders lose their image handles on Android. Persona 3 Reload: characters glow white | Yes |
 | 2 | [`0002-nvn2-push-blocks-android.patch`](patches/0002-nvn2-push-blocks-android.patch) | NVN2 push constant blocks are only half-carried on Android. Monster Hunter Stories 3: 28,375 of 45,863 shaders do not convert | Yes |
 | 3 | [`0003-pushed-address-plus-own-constant.patch`](patches/0003-pushed-address-plus-own-constant.patch) | A storage buffer at "pushed address + own constant" is never bound on Android. Monster Hunter Stories 3: New Game hangs the GPU | Yes |
+| 4 | [`0004-mhs3-character-creator.patch`](patches/0004-mhs3-character-creator.patch) | Seven changes in one patch. Monster Hunter Stories 3: the character creator draws its characters, with faces and hair, a clean picture and 45 fps (sparse virtual pools on the GPU, NVN2 early fragment tests, 64-bit image max / min, mesh read-back and primitive ID, the GSR2 stand-in's exposure, two slow shaders on Turnip) | Yes |
 
 ## 1. Compute shaders lose their image handles on Android
 
@@ -259,8 +260,8 @@ Apply patch 2 first: the test file is created there.
 - Persona 3 Reload, rebuilt on the new chain (1,958 of 1,958 shaders, none undecoded) and loaded from a save on the
   device: draws as before, no red shader lines.
 - On the device: New Game goes past the old hang. The character creator runs at 60 fps for about four minutes
-  (13,431 frames) with no GPU hang line; its lights, effects and menus draw, the character model does not (see
-  "Still open"). Tested with a library of the scene's shaders plus the on-device shader layer, not the whole library.
+  (13,431 frames) with no GPU hang line; its lights, effects and menus draw, the character model does not (that is
+  patch 4). Tested with a library of the scene's shaders plus the on-device shader layer, not the whole library.
 
 ### What was not checked
 
@@ -272,32 +273,222 @@ Apply patch 2 first: the test file is created there.
 
 Like patch 1, this is under `dm/third_party/ryujinx` and moves the shader chain, so it is yours to apply and to time.
 
+## 4. Monster Hunter Stories 3: the character creator draws its characters
+
+`patches/0004-mhs3-character-creator.patch` is cumulative: seven changes on top of patches 1 to 3, in one file
+because several of them change the same source files. Each has its own cause below, and each has an entry with the
+full detail in the docs the patch adds to (`docs/reference/shaders.md`, `rendering.md`, `nvn-objects.md`).
+
+With it, the game's character creator ("Edit Ranger") goes from no character at all to its rangers with faces, hair
+and a clean picture.
+
+| Build | Edit Ranger | Frame rate there |
+|---|---|---|
+| Patches 1 to 3 | Menus, lights and backdrop; no character | 60 fps |
+| + 4.1 to 4.4 | Both rangers; heads flat orange with white eyes, no hair, grainy | 18 to 19 fps |
+| + 4.5 to 4.7 (the whole patch) | Faces, eyes and hair right, clean picture | 44.5 to 45.1 fps |
+
+![Edit Ranger with 4.1 to 4.4 only, and with the whole patch](images/mhs3-edit-ranger-before-after.png)
+
+### 4.1 A mesh program that reads its own output back does not translate
+
+- **Symptom:** `NotSupportedException: Ampere ... stage memory mode 0xf800 in a mesh program` for two of the scene's
+  mesh programs (`376409d44f529dc5`, `f022a7890b288f6d`).
+- **Cause:** mode `0xf800` of a stage memory load is the mesh program's own output planes. These programs store
+  words there and load them again at a computed address; `InstEmitAmpereMesh.cs` knew the planes for stores only.
+- **Fix:** the translator already keeps a copy of the planes in workgroup memory for programs that store through a
+  computed address, since a mesh output cannot be read back in SPIR-V. A load now reads that copy
+  (`InstEmitAmpereMesh.cs`, `CodeGenContext.cs`, `Instructions.cs`, `SpirvMeshEntry.cs`). A program whose copy does
+  not fit its workgroup memory, and a task program, are refused with the reason.
+- **Check:** four new tests in `dm/gfx/tests/test_dmsh_ampere_mesh.py` fail on the old translator and pass on the
+  new one; every module passes `spirv-val --target-env vulkan1.3`.
+
+### 4.2 A 64-bit max or min on an image fails validation on Vulkan
+
+- **Symptom:** 714 shaders (691 compute, 23 pixel) fail `spirv-val` with
+  `VUID-StandaloneSpirv-OpImageTexelPointer-04658` and are left out of the library. They are the engine's visibility
+  buffer writes: `depth << 32 | id`, kept with a 64-bit atomic max.
+- **Cause:** the translator writes Ampere's 64-bit max / min as a marker, two 32-bit atomics on one texel pointer
+  into an `rg32ui` image. The Metal host's build turns the pair into one 64-bit texture atomic. The Android build
+  had nothing for it, and Vulkan has no texel pointer into an `rg32ui` image.
+- **Fix:** no translator change. `dm/gfx/tools/vk_android_spv.py` (`wide_image_atomics`) replaces each pair with a
+  call: the texel is read, compared as (high, low) and written when the new value wins, while the invocation holds
+  one of 16,384 lock words in a storage buffer, picked by a hash of the texel's coordinates. The lock is tried at
+  most 256 times; past that the texel is updated without it rather than not at all. The host keeps one zeroed table
+  and binds it (`vka_bind.c`, `vka_draw.c`; a new binding kind in `dmsh_abi_vk.h`, additive).
+- **Check:** `dm/gfx/tests/test_vk_wide_atomics.py` (new, 10 tests on hand-written SPIR-V) and new checks in
+  `dm/host/tests/t_android_shlib.c`. Of the 721 shaders that did not build with patches 1 to 3, 716 now convert and
+  validate, all 714 of these among them.
+
+### 4.3 A mesh program that writes the primitive ID is not drawn through compute
+
+- **Symptom:** `[RED] vk: mesh shader <key> is not drawn through compute: output built-in 7; its draws are skipped`.
+- **Cause:** the mesh program writes `gl_PrimitiveID` per primitive and its pixel shader reads it. The conversion to
+  a compute pass and a generated vertex shader carried positions, locations and indices only, and a vertex pipeline
+  cannot hand a value on as that built-in.
+- **Fix:** in the host only (`vka_memu*.c`, `vka_shader.c`, `vka_draw.c`). The ID becomes one more word of each
+  primitive, the generated vertex shader writes it as a flat integer at a free location, and a pixel shader that
+  reads `gl_PrimitiveID` is drawn in a form of its own that reads that location instead.
+- **Check:** `t_android_memu` (`t_primid_layout`, `t_primid_cs`, `t_primid_vs`, `t_primid_fs`, on three new
+  hand-written fixtures), every result passed by `spirv-val`.
+
+### 4.4 NVN sparse virtual pools have no GPU side on Android
+
+This is the one that makes the characters appear.
+
+- **Symptom:** a whole class of models is missing from an otherwise complete scene, with
+  `indirect mesh draw record ... is not in placed guest RAM` or `storage buffer at ... is not in placed guest RAM`
+  for addresses inside a sparse virtual pool.
+- **Cause:** RE Engine keeps its GPU-driven geometry in two sparse virtual pools of 1 GiB each: vertex and index
+  data, indirect draw records, and 64-bit addresses that shaders follow through raw global memory. On Android such
+  a pool existed in the page table only (`android/PORTING.md` listed it as left to do). A buffer bound in it got its
+  first physically contiguous run and nothing after it, and a raw address into it had no row in the address table.
+- **Fix:** `dm/gfx/vk_android/vka_vpool.c` and `vka_vpool.h` (new). Where the device can bind sparse buffers, a pool
+  gets one sparse `VkBuffer` over its whole range at the first address the replay resolves in it. Each mapped 4 KiB
+  page is bound to the placed memory that already holds its physical page, so the bytes are the game's own, with no
+  copy. The replay looks at the page table at the start of each submission and queues the changed binds with the
+  sparse image binds; pages are unbound, and that waited for, before their memory is freed. Bindings, the raw
+  address table and CPU reads of indirect records all resolve through it. `DM_VK_VPOOL_GPU=0` turns it off.
+- **Check:** `dm/host/tests/t_android_vpool.c` (new; the page and window logic is pure and header-only so the test
+  can run it; eight deliberate mistakes planted in that header were each caught). On the device, a one-off probe (`DM_VK_VPOOL_PROBE=1`, in the patch) first showed what Turnip does
+  with a sparse buffer over guest memory: page binds at 4 KiB and 64 KiB steps succeed, the GPU reads 5,120 of
+  5,120 and 16,384 of 16,384 words right through it, an unbound page reads zeros, and GPU writes arrive in the
+  memory. Then the game: both pools armed, about 1 GiB of them mapped and all of it bound, and both rangers drawn.
+  Persona 3 Reload never arms a pool and is unchanged.
+
+### 4.5 Early fragment tests are not read from an NVN2 control section
+
+- **Symptom:** in the character creator, heads are flat orange with white eyes and there is no hair; clothing
+  layers win by draw order.
+- **Cause:** the character G-buffer pass does not write colour targets. Its 12 pixel shaders store the G-buffer into
+  four screen-size images (`imageStore`), under depth EQUAL after a prepass, and rely on forced early fragment
+  tests so that hidden fragments never run. `dmsh_build.py` read that flag from NVN control sections only (+0x718).
+  In an NVN2 control section (version 0xc9) it is the byte at +0x5b, one of the pixel flags at +0x58 to +0x5f. So
+  every rasterized fragment stored, hidden ones included: the face skin's stores replaced the eyes' and the hair's.
+- **How the offset was found:** by counting over the game's 26,557 pixel shaders. +0x58 is set by exactly the 165
+  whose shader header writes depth. +0x5b is set by 7,522, none of which writes depth, all 12 G-buffer shaders among
+  them. Persona 3 Reload's 26,580 pixel shaders agree: +0x58 is again exactly the depth writers (12, 575 and 7 in its
+  three files), and +0x5b is set by 21.
+- **Fix:** `dm/gfx/tools/dmsh_build.py`: `early_fragment_tests()` reads +0x5b for control version 0xc9, and
+  `job_for` passes the flag for NVN2 pixel shaders, with the same exception as for NVN (a shader that writes depth
+  is left late).
+- **Check:** 10 new cases in `dm/gfx/tests/test_early_fragment_tests.py`; five deliberate mistakes planted in the
+  change each made at least one of them fail. On the device, dropping only the face skin shader
+  (`ddf08f98fe0cac81`) from the old build brought the hair and eyes back, and with the rebuilt library faces, eyes
+  and hair draw.
+
+### 4.6 The GSR2 stand-in for DLSS is grainy on an input far above 1
+
+- **Symptom:** dark grain over the whole picture, in the GSR2 mode of the DLSS stand-in only; bilinear, FSR 1 and
+  FSR 3.1 show the same frames clean.
+- **Cause:** the game hands DLSS a scene-linear colour far above 1, with pre-exposure 1 and no HDR flag. After the
+  stand-in's tonemap `c / (1 + max(c))` the whole picture sits just under 1, where GSR2's fixed tolerances are a
+  large share of the brightness, and the result scatters inside that band.
+- **Fix:** a one-workgroup pass (`gsr2/gsr2_expo.comp`, new) reads a 32 x 32 grid of the input and writes
+  `k = max(1, log-average of the largest channel)`. The convert pass divides by `k` before the tonemap and RCAS
+  multiplies it back. A scene whose log-average is 1 or less keeps `k = 1` and is unchanged.
+  `DM_VK_GSR2_EXPO=0` (live) turns it off.
+- **Check:** on the device with the live switch. Roughness of the flat backdrop, measured on screenshots: 17.2
+  without, 1.44 to 1.63 with (bilinear: 1.22). There is no unit test for this pass.
+
+![The GSR2 stand-in without and with the exposure pass](images/mhs3-gsr2-exposure-before-after.png)
+
+### 4.7 Two pixel shaders run slowly pinned to 64 lanes on Turnip
+
+- **Symptom:** 22.6 fps in the character creator once the picture was right, 41.5 ms of GPU time a frame.
+- **Cause:** pixel shaders `98e39723d2a1ebcc` and `d3bc60a464920b45` run per-warp dedup loops (a ballot and 32
+  constant-lane shuffles a pass, up to 256 passes). Turnip pins the fragment stage to 64 lanes, where those shuffles
+  are slow: the two took 12.9 and 5.66 ms of the frame.
+- **Fix:** the profile key `subgroup_one_lane` (until now for Qualcomm's own driver only) takes rows for Turnip:
+  `subgroup_one_lane <key> turnip`. The game's profile names these two shaders, so only they run their subgroup
+  operations as one invocation, and only on Turnip (`dm/games/game.py`, `game.tsv`, `vka_auto.h`, `vka_shader.c`).
+  The whole fragment stage is not made one-lane: other games' pixel shaders shuffle for derivatives.
+- **Check:** `dm/tools/tests/test_subgroup_one_lane.py` (new) and `dm/host/tests/t_android_auto.c`. On the device:
+  39 to 45 fps with the same picture (44.5 to 45.1 on the final build).
+
+### What was checked on the device
+
+An AYN Thor Max (Snapdragon 8 Gen 2, Adreno 740, Android 13) with Turnip 27.0.0-R2, a library of the 7,370 shaders
+the scene uses plus the on-device shader layer:
+
+- Edit Ranger: the rangers draw with faces, eyes and hair, a clean picture, 44.5 to 45.1 fps. No GPU hang line and
+  no "isn't responding" box. The creator's first step shows both body types side by side; once one is chosen, only
+  that one stays (the last picture).
+- Persona 3 Reload, library rebuilt on the same tree: the save loads into the room, lit right, 32 fps as before, no
+  red line in the log.
+- Starting the game 39 times on the final build: 24 plain starts, none crashed; 15 starts with two `DM_PROBE`
+  breakpoints, 3 crashed about 3.5 s in. See "Still open".
+- Going on from the creator ("Begin the adventure with this appearance?"): the GPU hangs about 15 s later. See
+  "Still open".
+
+![Edit Ranger with the whole patch](images/mhs3-edit-ranger.png)
+
+The translator, shader-build and host tests named above pass on the final tree. The host C tests ran with the
+undefined-behaviour sanitizer only (the address sanitizer does not start on this Mac's OS version).
+
+### What was not checked
+
+- Anything past the character creator with the whole shader library (see "Still open").
+- 4.3 on the device beyond "nothing breaks": in this scene the mesh draws it is for ask for 0 workgroups.
+- 4.4 with a pool above `maxBufferSize` (the overlapping-window path is covered by the host test only), on a device
+  without sparse buffers (only the off switch was run), and on any driver but Turnip. Buffer textures and transform
+  feedback still resolve placed addresses only.
+- 4.6 while the scene's brightness changes quickly: `k` is taken from the current frame and GSR2's history is not
+  re-exposed, so a short lag there is possible. I did not see the game in such a scene.
+- Qualcomm's own driver, a Mac, and any other NVN2 game.
+
+### Applying it
+
+```bash
+git apply patches/0004-mhs3-character-creator.patch
+```
+
+It needs patches 1 to 3 first. Then rebuild the translator, the tool lock, the chain headers, the game's shader
+library and the app, as for patch 1. The patch leaves out the translator DLLs, `dmsh_chain.lock` and the chain
+headers. It does include two generated C headers of SPIR-V words (`gsr2/vka_gsr2_spv.h`, `vka_dlss_fsr.h`) and
+`dm/host/tests/memu/memu_fixtures.h`, because the tree keeps those next to their sources.
+
+### For the maintainers
+
+4.1 is under `dm/third_party/ryujinx` and, like 4.2 and 4.5, moves the shader chain, so those are yours to apply and
+to time. 4.3, 4.4, 4.6 and 4.7 are changes to the Android host (4.7 also to the game's profile and `game.py`). If a
+split into one patch per change would help, say so and I will make it.
+
 ## Still open on Monster Hunter Stories 3
 
-Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 3 the character creator runs at
-60 fps, and no character model is drawn in it.
+Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 4 the character creator draws
+right at about 45 fps. The game does not get into the world yet.
 
-- 714 compute shaders fail `spirv-val`: a 64-bit max or min on an `Rg32ui` image (`OpImageTexelPointer` needs an
-  `R32` format on Vulkan). The translator marks it with a pair of 32-bit atomics for the Metal host to turn into one
-  64-bit texture atomic; there is no such form on this device's Vulkan. Their dispatches are skipped.
-- 7 shaders do not translate (Ampere: a mesh stage's memory modes `0xf800` and `0xb800`, and `cbc`).
-- A mesh shader with a per-primitive `PrimitiveId` output is not drawn through compute (`output built-in 7`).
-- NVN sparse virtual pools have no GPU side on Android (`android/PORTING.md` lists them as left to do), and RE Engine
-  keeps its GPU heap in one. In the character creator, the log of a build with further changes of mine (not
-  published yet; they let the scene's mesh shaders convert) shows three effects of that:
-  - `indirect mesh draw record at 0x7880de7ff0 not in placed guest RAM: skipped`: the record of a mesh draw lies in
-    the virtual pool, and the mesh emulation looks it up among the placed segments only.
-  - A buffer bound at a virtual pool address gets its first contiguous physical run and nothing after it. One
-    example, from a diagnostic line I added: 262,144 bytes bound of a range that is mapped for 128 MiB in 9 runs.
-  - Buffers that the culling shaders read hold addresses in the virtual pool, and those shaders load through them
-    (raw global memory). The address table they search holds the placed chunks only.
-
-  I expect this to be why no model is drawn. That is not proven until it is fixed.
+- **Past the character creator the GPU hangs.** After "Begin the adventure with this appearance?" the screen stays
+  black, and about 15 s later the device is lost (`vkWaitSemaphores -4`). The last breadcrumb the GPU passed is
+  before a dispatch of compute program `7ee317abf6c8a876`, the program of patch 3. Two seconds before that the log
+  names 32 shaders that are not in the library, and their dispatches are skipped: this test ran with a library of
+  the 7,370 shaders the scenes up to the creator use, plus the on-device shader layer. Whether the hang is only that
+  (the program looping over what a skipped dispatch should have written) is the next thing to test, with the whole
+  library.
+- **A crash at start-up, in some starts.** `CRASH sig=11 addr=0x88 pc=main+0xe8f980`, about 3.5 s after the game
+  starts. Seen in 2 of 20 starts of an earlier build of patch 4, in 0 of 24 plain starts of the final build, and in
+  3 of 15 starts of the final build with `DM_PROBE=main:e8f808,main:5c03a78`. It is a race in the game's own
+  start-up: the function at `main+0xe8f808` reads a pointer with no null check, and the function at
+  `main+0x5c03a78` stores it. Each runs once, on one of six job worker threads (priority 40, pinned to cores 0, 1,
+  2, 3, 4 and 0). In the 12 probed starts that went on, the store came first, by 2.1 to 19 ms. In the 3 that
+  crashed, the reader ran and the store had not. All three crashing readers ran on the worker pinned to core 1 (so
+  did 2 of the 12 that went on), and three more priority-40 threads of the game are pinned to that core. My guess is
+  an order that the console's scheduling gives (one running thread a core, equal priorities not preempting each
+  other) and the host's parallel threads do not; `docs/reference/threads.md` ("Same-core wake handoffs") covers that
+  for a higher-priority peer, not for equal priorities. That is a guess from 15 starts, not a finding, and there is
+  no fix. The crash was not seen with the virtual pools' GPU side off (0 of 7 starts), which may only be timing.
+- The character creator runs at 45 fps where it ran at 60 with no characters drawn. Not profiled again on the final
+  build.
+- 5 shaders do not translate: 3 mesh programs (stage memory mode `0xb800`) and 2 pixel shaders (Ampere `cbc`).
+- Seen once each in the character creator's log and not looked into: a storage buffer bound at an address that is
+  not guest memory (`0x3f8000003f800000`, two floats where an address should be; pixel shader `10bfddef4f9dbcc3`),
+  a compute shader that is not retyped (`b5f67feab2ff1c87`), and `ClearTexture with channel mask 0x7`, skipped.
 - Unimplemented NVN calls seen in the log: `nvnCommandBufferSetProvokingVertexMode`,
   `nvnWindowGetNumActiveTextures`, `nvnQueueBuilderGet{Control,Compute,Command}MemorySize`,
-  `nvnCommandBufferSetFloatBlendClamp`; `ClearTexture with channel mask 0x7`.
+  `nvnCommandBufferSetFloatBlendClamp`.
 
-I am working on the first four. Whatever has run on the device will be added here as a patch.
+Whatever runs on the device next will be added here.
 
 ## Licence
 
