@@ -819,10 +819,11 @@ after it prepares the changed shaders again.
   dispatch counts are the same with the rule and without it. A compute shader that counts with its atomic (an
   allocator: one `OpAtomicIAdd` for the warp's leader) would allocate once per lane instead. I did not sort the
   1,182 by what their atomics do.
-- What is left of the field's 57.6 ms, largest first: the mesh draws' pass (6.7 ms) and the step that drains the
-  mesh batch before it (6.1 ms, recorded under "nothing recorded": the full barrier after the batch's dispatches),
-  a step of 274 small dispatches with `c6acc40e48366c6d` first among them (3.5 ms; that shader has no subgroup
-  operations), the `16a59c2a7337be50` step (3.4 ms),
+- What is left of the field's 57.6 ms, largest first: the mesh draws' pass (6.7 ms) and the step before it that runs
+  that batch's mesh shaders as compute (6.1 ms, listed under "nothing recorded" because the profiler does not count
+  the emulation's own dispatches; until 24 Dec this line called it the step that drains the batch and its full
+  barrier, which was wrong, see "Still open"), a step of 274 small dispatches with `c6acc40e48366c6d` first among
+  them (3.5 ms; that shader has no subgroup operations), the `16a59c2a7337be50` step (3.4 ms),
   `c9946eed657d40bd` (3.0 ms: 920 workgroups of 16x16, one shuffle, 12 ballots, an allocating atomic: not under the
   rule), a G-buffer pass of 178 draws (2.9 ms) and `6d39d8e056ca5c4c` (2.8 ms, under the rule with no gain). About
   900 dispatches a frame in all.
@@ -919,9 +920,9 @@ General, in the Android host. No shader library is rebuilt: modules change when 
 - `test_docs`, `test_env_switches`, `test_advanced_settings`, `test_android_advanced`, `test_subgroup_one_lane` and
   `test_game_profile` (101 tests), `docs_symptoms.py --check`, and the neighbouring host tests
   (`t_android_spvpatch`, `t_android_spv_ps_dedup`, `t_android_spv_cs_dedup`, `t_android_spv_subgroup_quad`,
-  `t_android_cs_fair`, `t_android_kill_demote`) pass. I built the host tests with the undefined-behaviour sanitizer
-  only: with the address sanitizer the test binary hangs at its `spirv-val` call on my Mac, so the Makefile's own
-  rule has not run here.
+  `t_android_spv_cs_fair`, `t_android_spv_kill_demote`) pass. I built the host tests with the undefined-behaviour
+  sanitizer only: with the address sanitizer the test binary hangs at its `spirv-val` call on my Mac, so the
+  Makefile's own rule has not run here.
 - Extract of the field log: [`logs/mhs3-first-field-patch8.txt`](logs/mhs3-first-field-patch8.txt).
 
 A picture of the whole field on this build:
@@ -962,14 +963,49 @@ Not fixed here, so nobody takes these patches for "the game works". With patches
 right, the world loads, the opening plays, and the first field draws right and can be walked in. It is too slow to
 play: 17 fps standing at the field's start. I have not gone further than a few steps there.
 
-- **The field is slow.** 17 fps standing at its start, with the GPU busy 57 ms a frame: 27 ms in compute
-  dispatches (about 900 a frame), 21 ms in render passes and 8 ms in steps with nothing recorded. 30 fps would need
-  about 33 ms. The largest steps in the patch 8 run: the mesh draws' pass (6.9 ms) and the step that drains the mesh
-  batch before it (6.2 ms), a step of 274 small dispatches with `c6acc40e48366c6d` first among them (3.5 ms), the
-  `16a59c2a7337be50` step (3.3 ms for 195 dispatches), `c9946eed657d40bd` (3.0 ms), `6d39d8e056ca5c4c` (2.9 ms) and
-  a G-buffer pass of 178 draws (2.8 ms). The GPU was at its top clock there (680 MHz, 99 % busy), so it is the
-  work, not the governor. The game renders at 632x356. The opening runs at 21 to 28 fps in its second minute; I
-  skipped the rest of it.
+- **The field is slow.** 17 fps standing at its start, with the GPU busy 57 ms a frame: 27 ms in compute dispatches
+  (900 to 1,100 a frame), 21 ms in render passes and 8 ms in steps with nothing recorded. 30 fps would need about 33
+  ms. The GPU was at its top clock there (680 MHz, 99 % busy), so it is the work, not the governor. The game renders
+  at 632x356. The opening runs at 21 to 28 fps in its second minute; I skipped the rest of it. Where the time goes,
+  measured on 24 Dec (extracts in [`logs/`](logs/): `mhs3-first-field-patch8-scissor.txt`,
+  `mhs3-first-field-patch8-split.txt`, `mhs3-first-field-patch7-dispatch-order.txt`):
+  - **Pixel work, about 16 ms.** With `DM_VK_XP_SCISSOR=1` (every draw's scissor cut to one pixel, a diagnostic) the
+    passes fall from 20.3 to 4.6 ms and the frame from 60.3 to 43.6 ms (medians of 47 and 32 listed frames; listing
+    the steps costs about 3 ms a frame). The visibility pass (two `R32G32_UINT` targets and depth, 60 draws) falls
+    from 6.9 to 0.6 ms: its time is its pixel shaders, not the vertex side of the emulated mesh draws. With each
+    draw its own step (`DM_VK_GPUPROF_SPLIT=1`), the frame's most expensive draws are emulated mesh draws with the
+    pixel shaders `be65f004481a13cd` (2 draws, 3.8 ms), `96314a47406e074f` (2 draws, 2.0 ms), `63a9117bcd401a52` (5
+    draws, 1.9 ms) and `d8924d31c65bd0be` (4 draws, 1.2 ms); every other pair is under 0.7 ms. The first two are the
+    primitive-ID forms of `f320bd51175c4096` and `db7407121f285414`: alpha-tested, with two pool texture reads and
+    guest memory loads, and among the per-warp shaders patches 6 and 7 rewrite. I take those two to be the
+    visibility pass's (5.8 of its 7.3 to 7.5 ms in the split frames); the list is by shader pair for the whole
+    frame, not by pass, so that is an inference. The two G-buffer passes fall from 3.0 to 0.2 ms (37 draws) and from
+    2.8 to 1.3 ms (178 draws).
+  - **The mesh shaders, run as compute: about 7 ms**, nearly all of it in one batch (6.0 to 6.6 ms in every listed
+    frame), the batch the visibility pass draws. It is listed under "steps with nothing recorded" because the
+    emulation's own dispatches are not counted as dispatches. **Correction:** until 24 Dec this page called that
+    step "the step that drains the mesh batch" and "the full barrier after the batch's dispatches". That was my
+    misreading of the profiler's marks: the step that ends at a batch's last barrier (`memu_bar(1)`, listed as
+    `vka_memu_draw.inc:113` in my tree) holds the batch's mesh dispatches. Barriers themselves are cheap here, about
+    4.5 µs each. The scissor does not change this step (7.1 against 6.9 ms), as expected of compute.
+  - **The game's own compute dispatches: 25 to 30 ms.** Timed one dispatch a step (`DM_VK_DISPATCH_ORDER=1`, patch 7
+    build, frame 12061: 1,119 dispatches, 29.1 ms): 448 dispatches take under 10 µs each (2.9 ms together), 495 take
+    10 to 20 µs (6.7 ms), 131 take 20 to 100 µs (8.4 ms) and 45 take 100 µs or more (11.2 ms). No shader stands out.
+    The largest: `16a59c2a7337be50` (195 dispatches, 2.75 ms), `5842944d12c98494` (24, 2.1 ms), `6d39d8e056ca5c4c`
+    (31, 1.9 ms), `8046f42d2d814640` (18, 1.6 ms), `a37522f724632985` (14, 1.5 ms), `ae033420938fb5c4` (1, 1.2 ms),
+    `9d5de89b049f5915` (17, 1.0 ms); about 190 shaders share the rest. The floor is 5 to 7 µs a dispatch, about 6 ms
+    a frame.
+  - **What that adds up to.** With the pixel work gone entirely the frame would still be about 44 ms (23 fps), so 30
+    fps needs the compute side down by about a third as well. I have no single change that does either.
+  - The game's mesh programs, counted from the library: 867, none with a task shader, all 32x1x1 with at most 64
+    vertices and 64 primitives. 814 write a primitive ID, so the emulation draws them unindexed (192 vertices a
+    workgroup); 53 are drawn indexed. The scissor run says that vertex side is not where the time is (0.6 ms for the
+    whole visibility pass), so drawing them indexed would gain little.
+  - Ruled out besides: un-pinning the subgroup size (Turnip picks the wave size from the shader's register use and
+    its workgroup size, `ir3_nir_set_threadsize` and `ir3_should_double_threadsize`), and the slow shuffle form in
+    the mesh programs (0 or 1 shuffle each).
+  - Not tried: another Turnip build. Everything here is on the bundled `Turnip 27.0.0-R2`; upstream's README
+    measures large differences between Turnip builds on other chips.
 - **Motion is unverified.** Every measurement and capture is of the ranger standing still.
 - **The picture brightens over the first seconds in the field.** Its mean brightness goes from about 105 to 118 (of
   255) over the first 8 seconds after arriving, with patch 8 and without it. I do not know whether that is the

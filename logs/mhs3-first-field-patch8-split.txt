@@ -1,0 +1,147 @@
+12-24 06:58:02.508 I/nxnative(15874): [nxlaunch] build Banana Native test · android@1c702fc+dirty · signer <masked>
+12-24 06:58:02.508 I/nxnative(15874): [nxlaunch] env DM_VK_LAYER_DIR=<path>
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_NDSR=4
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_NDSR_SHARP=0.25
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_FSR=0
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_FSR_SHARP=0.25
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_PRESENT_NEAREST=0
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_DRIVER=<path>
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_PSO_ASYNC=2
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_CRUMBS=2
+12-24 06:58:02.509 I/nxnative(15874): [nxlaunch] env DM_VK_MESH_LOG=<set>
+12-24 06:58:02.513 I/nxnative(15874): [nxlaunch] GPU driver: Turnip 27.0.0-R2 (Vulkan 1.4.367) (<app files>) (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+12-24 06:58:03.053 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetCommandMemorySize (x0=0x7a13d83330 x1=0x401a4474ac x2=0x1e00000)
+12-24 06:58:03.053 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetControlMemorySize (x0=0x7a13d83330 x1=0x401a4474b0 x2=0x1)
+12-24 06:58:03.053 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetComputeMemorySize (x0=0x7a13d83330 x1=0x401a4474b4 x2=0x1)
+12-24 06:58:03.064 I/nxnative(15874): [dm] [vk] driver: Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, conformance 1.4.6.1, driver version 0x6863063; custom (DM_VK_DRIVER)
+12-24 06:58:03.064 I/nxnative(15874): [dm] [vk] subgroups: size 128, stages 0x3f (geometry yes, fragment yes, vertex yes), operations 0x6ff, quad operations in all stages yes, required size stages 0x30
+12-24 06:58:03.088 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnCommandBufferSetFloatBlendClamp (x0=0x401930d850 x1=0x1 x2=0x20)
+12-24 06:58:03.296 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnWindowGetNumActiveTextures (x0=0x4019316210 x1=0x4a1ffefc78 x2=0xbe1cefd2)
+12-24 06:58:03.326 W/nxnative(15874): [dm] [RED] NVN unimplemented function called: nvnCommandBufferSetProvokingVertexMode (x0=0x401930dc70 x1=0 x2=0)
+12-24 06:58:04.177 W/nxnative(15874): [dm] [RED] vk: compute shader b5f67feab2ff1c87: images and textures at bindings 0x1000 (uint) / 0 (int) not retyped for their integer textures: bindings 0x1000 are not image or texture variables; the base module, which reads them as floats
+12-24 06:58:04.513 I/nxnative(15874): [dm] [vk] prepare: the game goes on (startup queue finished) after 0.9 s: 982 of 982 pipeline keys finished, 978 made, 3 already in the pipeline cache, 0 dropped, 6 shader pairs tried
+12-24 06:58:05.007 W/nxnative(15874): [dm] [RED] vk: ClearTexture with channel mask 0x7 is not on Vulkan yet: skipped
+12-24 06:58:59.223 W/nxnative(15874): [dm] [RED] vk: indirect draws: outside vertex shaders, the driver segment's base instance (c0 + 0x644) reads the record's, not the GPU's
+12-24 06:59:00.698 W/nxnative(15874): [dm] [RED] vk: storage buffer at 0x3f8000003f800000 is not in placed guest RAM: it is not bound
+12-24 07:03:25.531 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF_LIST=1 applied at frame 11296 (live only for readers of the override table)
+12-24 07:03:26.080 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF=4 applied at frame 11305 (live only for readers of the override table)
+12-24 07:03:26.188 I/nxnative(15874): [dm] [vk] gpu prof: frame 11304: 448 timestamps, 55.22 ms GPU: passes 20.19 ms (76), dispatches 25.33 ms (160), clears / copies 0.67 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.03 ms
+12-24 07:03:26.433 I/nxnative(15874): [dm] [vk] gpu prof: frame 11308: 488 timestamps, 60.57 ms GPU: passes 20.34 ms (76), dispatches 30.33 ms (180), clears / copies 0.72 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.17 ms
+12-24 07:03:26.679 I/nxnative(15874): [dm] [vk] gpu prof: frame 11312: 479 timestamps, 59.71 ms GPU: passes 19.87 ms (75), dispatches 30.31 ms (179), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.87 ms
+12-24 07:03:26.921 I/nxnative(15874): [dm] [vk] gpu prof: frame 11316: 485 timestamps, 59.22 ms GPU: passes 20.06 ms (75), dispatches 29.67 ms (181), clears / copies 0.65 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.84 ms
+12-24 07:03:27.167 I/nxnative(15874): [dm] [vk] gpu prof: frame 11320: 487 timestamps, 60.41 ms GPU: passes 20.15 ms (76), dispatches 30.64 ms (179), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.90 ms
+12-24 07:03:27.409 I/nxnative(15874): [dm] [vk] gpu prof: frame 11324: 484 timestamps, 59.94 ms GPU: passes 20.23 ms (75), dispatches 30.09 ms (180), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.97 ms
+12-24 07:03:27.653 I/nxnative(15874): [dm] [vk] gpu prof: frame 11328: 483 timestamps, 59.30 ms GPU: passes 19.94 ms (75), dispatches 29.89 ms (179), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.81 ms
+12-24 07:03:27.898 I/nxnative(15874): [dm] [vk] gpu prof: frame 11332: 487 timestamps, 59.54 ms GPU: passes 19.95 ms (76), dispatches 29.86 ms (179), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.99 ms
+12-24 07:03:28.141 I/nxnative(15874): [dm] [vk] gpu prof: frame 11336: 490 timestamps, 59.60 ms GPU: passes 20.36 ms (76), dispatches 29.62 ms (182), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.96 ms
+12-24 07:03:28.386 I/nxnative(15874): [dm] [vk] gpu prof: frame 11340: 479 timestamps, 60.99 ms GPU: passes 20.17 ms (75), dispatches 31.18 ms (179), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.98 ms
+12-24 07:03:28.629 I/nxnative(15874): [dm] [vk] gpu prof: frame 11344: 488 timestamps, 59.79 ms GPU: passes 20.14 ms (76), dispatches 30.09 ms (180), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.83 ms
+12-24 07:03:28.872 I/nxnative(15874): [dm] [vk] gpu prof: frame 11348: 486 timestamps, 59.47 ms GPU: passes 20.32 ms (76), dispatches 29.74 ms (182), clears / copies 0.65 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.75 ms
+12-24 07:03:29.117 I/nxnative(15874): [dm] [vk] gpu prof: frame 11352: 484 timestamps, 59.84 ms GPU: passes 20.36 ms (75), dispatches 30.06 ms (180), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.76 ms
+12-24 07:03:29.361 I/nxnative(15874): [dm] [vk] gpu prof: frame 11356: 490 timestamps, 60.06 ms GPU: passes 20.30 ms (77), dispatches 29.92 ms (182), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.11 ms
+12-24 07:03:29.606 I/nxnative(15874): [dm] [vk] gpu prof: frame 11360: 484 timestamps, 59.93 ms GPU: passes 20.07 ms (75), dispatches 30.48 ms (180), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.72 ms
+12-24 07:03:29.849 I/nxnative(15874): [dm] [vk] gpu prof: frame 11364: 490 timestamps, 59.73 ms GPU: passes 20.08 ms (76), dispatches 30.16 ms (182), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.83 ms
+12-24 07:03:30.092 I/nxnative(15874): [dm] [vk] gpu prof: frame 11368: 488 timestamps, 59.04 ms GPU: passes 19.78 ms (76), dispatches 29.57 ms (180), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.97 ms
+12-24 07:03:30.337 I/nxnative(15874): [dm] [vk] gpu prof: frame 11372: 480 timestamps, 59.91 ms GPU: passes 20.08 ms (75), dispatches 30.26 ms (180), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.91 ms
+12-24 07:03:30.584 I/nxnative(15874): [dm] [vk] gpu prof: frame 11376: 480 timestamps, 60.19 ms GPU: passes 20.30 ms (75), dispatches 30.43 ms (180), clears / copies 0.65 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.82 ms
+12-24 07:03:30.826 I/nxnative(15874): [dm] [vk] gpu prof: frame 11380: 483 timestamps, 60.27 ms GPU: passes 19.95 ms (76), dispatches 30.77 ms (179), clears / copies 0.73 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.83 ms
+12-24 07:03:31.070 I/nxnative(15874): [dm] [vk] gpu prof: frame 11384: 484 timestamps, 60.01 ms GPU: passes 20.38 ms (75), dispatches 30.06 ms (180), clears / copies 0.65 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.92 ms
+12-24 07:03:31.316 I/nxnative(15874): [dm] [vk] gpu prof: frame 11388: 484 timestamps, 60.08 ms GPU: passes 19.99 ms (75), dispatches 30.40 ms (180), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.03 ms
+12-24 07:03:31.559 I/nxnative(15874): [dm] [vk] gpu prof: frame 11392: 485 timestamps, 59.09 ms GPU: passes 19.83 ms (76), dispatches 29.65 ms (177), clears / copies 0.74 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.87 ms
+12-24 07:03:31.801 I/nxnative(15874): [dm] [vk] gpu prof: frame 11396: 483 timestamps, 60.00 ms GPU: passes 20.23 ms (75), dispatches 29.98 ms (179), clears / copies 0.66 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.14 ms
+12-24 07:03:31.875 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF=0 applied at frame 11400 (live only for readers of the override table)
+12-24 07:03:33.577 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF_SPLIT=1 applied at frame 11428 (live only for readers of the override table)
+12-24 07:03:34.189 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF=8 applied at frame 11438 (live only for readers of the override table)
+12-24 07:03:34.305 I/nxnative(15874): [dm] [vk] gpu prof: frame 11437: 1015 timestamps, 59.89 ms GPU: passes 25.09 ms (650), dispatches 25.06 ms (160), clears / copies 0.71 ms, steps with nothing recorded (barriers, uploads, writebacks) 9.03 ms
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split: frame 11437, 1 draws a step at most: draw steps 25.09 ms, 19.63 ms above the floors; 44 pass shapes:
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 256x256x1 c0:9: 1 steps, 1 draws, 0.03 ms, floor 0.034 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 256x256x1 c0:97: 1 steps, 1 draws, 0.05 ms, floor 0.052 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1024x1024x1 c0:43: 1 steps, 1 draws, 0.04 ms, floor 0.035 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:101 c1:101 d:126: 60 steps, 60 draws, 7.48 ms, floor 0.005 ms a step, 7.19 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 d:126: 1 steps, 1 draws, 0.04 ms, floor 0.039 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 128x64x1 d:126C: 1 steps, 1 draws, 0.01 ms, floor 0.012 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 128x64x1 d:126: 1 steps, 1 draws, 0.02 ms, floor 0.021 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 d:130: 41 steps, 41 draws, 0.92 ms, floor 0.006 ms a step, 0.69 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:64 c1:43 c2:64 c3:92 d:130: 178 steps, 178 draws, 4.63 ms, floor 0.005 ms a step, 3.76 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:64 c1:43 c2:64 c3:92 d:124: 37 steps, 37 draws, 3.40 ms, floor 0.005 ms a step, 3.22 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:43 c2:64 d:130: 2 steps, 2 draws, 0.06 ms, floor 0.021 ms a step, 0.01 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:4 c1:64 d:130: 8 steps, 8 draws, 0.13 ms, floor 0.005 ms a step, 0.09 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:92 d:130: 1 steps, 1 draws, 0.02 ms, floor 0.018 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1024x1024x1 d:129: 76 steps, 76 draws, 1.12 ms, floor 0.005 ms a step, 0.76 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 768x768x1 d:129: 100 steps, 100 draws, 1.55 ms, floor 0.005 ms a step, 1.08 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 d:130: 10 steps, 10 draws, 0.68 ms, floor 0.010 ms a step, 0.58 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 96x54x32 c0:122 c1:122 c2:122: 7 steps, 7 draws, 0.37 ms, floor 0.023 ms a step, 0.21 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 96x54x32 c0:97: 1 steps, 1 draws, 0.17 ms, floor 0.173 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:97: 1 steps, 1 draws, 0.05 ms, floor 0.047 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122: 11 steps, 11 draws, 0.58 ms, floor 0.025 ms a step, 0.30 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:43 c2:64 c3:92 d:130: 1 steps, 1 draws, 0.05 ms, floor 0.045 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:92 d:130: 10 steps, 10 draws, 0.18 ms, floor 0.005 ms a step, 0.13 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:122: 1 steps, 1 draws, 0.13 ms, floor 0.127 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 158x89x1 c0:122: 3 steps, 3 draws, 0.05 ms, floor 0.010 ms a step, 0.02 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:16 d:130: 44 steps, 44 draws, 0.96 ms, floor 0.005 ms a step, 0.76 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1264x712x1 c0:122: 4 steps, 4 draws, 1.07 ms, floor 0.087 ms a step, 0.72 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 316x178x1 c0:122: 2 steps, 2 draws, 0.05 ms, floor 0.013 ms a step, 0.02 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 79x44x1 c0:122: 2 steps, 2 draws, 0.02 ms, floor 0.009 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 39x22x1 c0:122: 2 steps, 2 draws, 0.02 ms, floor 0.008 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 19x11x1 c0:122: 2 steps, 2 draws, 0.02 ms, floor 0.008 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 9x5x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.008 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 19x5x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.008 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 39x11x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.008 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 79x22x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.009 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 158x44x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.009 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 316x89x1 c0:122: 1 steps, 1 draws, 0.01 ms, floor 0.011 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x178x1 c0:122: 1 steps, 1 draws, 0.02 ms, floor 0.017 ms a step, 0.00 ms above it
+12-24 07:03:34.333 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 39x22x1 c0:76: 2 steps, 2 draws, 0.02 ms, floor 0.009 ms a step, 0.00 ms above it
+12-24 07:03:34.797 I/nxnative(15874): [dm] [vk] gpu prof: frame 11445: 1054 timestamps, 63.58 ms GPU: passes 24.88 ms (650), dispatches 29.28 ms (177), clears / copies 0.64 ms, steps with nothing recorded (barriers, uploads, writebacks) 8.77 ms
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split: frame 11445, 1 draws a step at most: draw steps 24.88 ms, 19.46 ms above the floors; 44 pass shapes:
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 256x256x1 c0:9: 1 steps, 1 draws, 0.03 ms, floor 0.033 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 256x256x1 c0:97: 1 steps, 1 draws, 0.05 ms, floor 0.051 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1024x1024x1 c0:43: 1 steps, 1 draws, 0.03 ms, floor 0.027 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:101 c1:101 d:126: 60 steps, 60 draws, 7.33 ms, floor 0.005 ms a step, 7.03 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 d:126: 1 steps, 1 draws, 0.04 ms, floor 0.038 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 d:130: 41 steps, 41 draws, 0.91 ms, floor 0.006 ms a step, 0.69 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:64 c1:43 c2:64 c3:92 d:130: 178 steps, 178 draws, 4.70 ms, floor 0.005 ms a step, 3.83 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:64 c1:43 c2:64 c3:92 d:124: 37 steps, 37 draws, 3.32 ms, floor 0.005 ms a step, 3.14 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1024x1024x1 d:129: 76 steps, 76 draws, 1.11 ms, floor 0.005 ms a step, 0.76 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 768x768x1 d:129: 100 steps, 100 draws, 1.57 ms, floor 0.005 ms a step, 1.11 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 96x54x32 c0:97: 1 steps, 1 draws, 0.17 ms, floor 0.166 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:97: 1 steps, 1 draws, 0.05 ms, floor 0.048 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122: 11 steps, 11 draws, 0.57 ms, floor 0.025 ms a step, 0.30 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:43 c2:64 c3:92 d:130: 1 steps, 1 draws, 0.04 ms, floor 0.044 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:92 d:130: 10 steps, 10 draws, 0.16 ms, floor 0.005 ms a step, 0.11 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x356x1 c0:122 c1:122: 1 steps, 1 draws, 0.12 ms, floor 0.124 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1264x712x1 c0:122: 4 steps, 4 draws, 1.05 ms, floor 0.087 ms a step, 0.70 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 39x22x1 c0:122: 2 steps, 2 draws, 0.02 ms, floor 0.009 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 632x178x1 c0:122: 1 steps, 1 draws, 0.02 ms, floor 0.016 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1280x720x1 c0:122 d:126: 1 steps, 1 draws, 0.45 ms, floor 0.449 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1280x720x1 c0:44: 1 steps, 1 draws, 0.10 ms, floor 0.099 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1280x720x1 c0:43C: 1 steps, 1 draws, 0.05 ms, floor 0.046 ms a step, 0.00 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1280x720x1 c0:43: 25 steps, 25 draws, 0.33 ms, floor 0.010 ms a step, 0.08 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  shape 1280x720x1 c0:9C: 2 steps, 2 draws, 0.12 ms, floor 0.055 ms a step, 0.01 ms above it
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v c39bd19f46255405/be65f004481a13cd x2 (0 vertices): 3.789 ms, 3.779 above the floor (19.4 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 8078dda008c96ecf/96314a47406e074f x2 (0 vertices): 1.979 ms, 1.969 above the floor (10.1 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 970d77320f1f0a62/63a9117bcd401a52 x5 (0 vertices): 1.942 ms, 1.917 above the floor (9.9 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 6dd9ef7b68b2ca9a/d8924d31c65bd0be x4 (0 vertices): 1.189 ms, 1.170 above the floor (6.0 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 31f7b8c2fa1927ea/050dc70067cbd02e x1 (160 vertices): 0.682 ms, 0.677 above the floor (3.5 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v fa07d9be4b2cbcd6/0a920797825057f1 x1 (3 vertices): 0.681 ms, 0.594 above the floor (3.1 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 31f7b8c2fa1927ea/51584646ce6d6e57 x1 (160 vertices): 0.495 ms, 0.491 above the floor (2.5 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 17be58c877402639/bb517bf924a14e4b x2 (0 vertices): 0.455 ms, 0.445 above the floor (2.3 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 83e508085c503370/79e64cd53f3278e4 x1 (3 vertices): 0.411 ms, 0.402 above the floor (2.1 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 31f7b8c2fa1927ea/2de73133dc0b1acc x1 (160 vertices): 0.377 ms, 0.372 above the floor (1.9 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v fca0a6b4253fd647/dfcd6167082bf6d5 x6 (0 vertices): 0.371 ms, 0.342 above the floor (1.8 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 31f7b8c2fa1927ea/c126bf2f2269dfde x1 (160 vertices): 0.326 ms, 0.321 above the floor (1.7 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 9d00ec7a3cafd3ea/b7fd538d4f37ebae x2 (0 vertices): 0.313 ms, 0.303 above the floor (1.6 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 83e508085c503370/d3bc60a464920b45 x1 (3 vertices): 0.283 ms, 0.279 above the floor (1.4 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 96d6b82d46e75a14/0000000000000000 x10 (0 vertices): 0.316 ms, 0.269 above the floor (1.4 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v a462982d457c6e16/65eafeaf4a717b64 x2 (0 vertices): 0.261 ms, 0.251 above the floor (1.3 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 31f7b8c2fa1927ea/5009e215b3685558 x1 (160 vertices): 0.252 ms, 0.247 above the floor (1.3 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v f016bd7a74e6a379/234151a05453948e x8 (0 vertices): 0.281 ms, 0.241 above the floor (1.2 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 83e508085c503370/ec21c6c121440a0f x3 (9 vertices): 0.229 ms, 0.213 above the floor (1.1 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v 224bb98ba9f517e0/80ec311ab29a3a34 x9 (118188 vertices): 0.198 ms, 0.157 above the floor (0.8 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v c9b7c35117b720c1/0000000000000000 x5 (0 vertices): 0.154 ms, 0.127 above the floor (0.7 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v c3ab0bb35b9d70fe/5bfaa81c7481587e x7 (2560 vertices): 0.152 ms, 0.121 above the floor (0.6 %)
+12-24 07:03:34.804 I/nxnative(15874): [dm] [vk] gpu prof split:  v d715e1ce1220b1a0/63e17df8a9ffbc7b x7 (2816 vertices): 0.152 ms, 0.120 above the floor (0.6 %)
+12-24 07:03:34.805 I/nxnative(15874): [dm] [vk] gpu prof split: by pixel shader (above the floor / all): be65f004481a13cd x2 3.78/3.79ms; 96314a47406e074f x2 1.97/1.98ms; 63a9117bcd401a52 x5 1.92/1.94ms; d8924d31c65bd0be x4 1.17/1.19ms; 0000000000000000 x83 1.02/1.43ms; 050dc70067cbd02e x1 0.68/0.68ms; 0a920797825057f1 x1 0.59/0.68ms; 51584646ce6d6e57 x1 0.49/0.50ms; bb517bf924a14e4b x2 0.45/0.46ms; 79e64cd53f3278e4 x1 0.40/0.41ms; 2de73133dc0b1acc x1 0.37
+12-24 07:03:41.818 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF=0 applied at frame 11562 (live only for readers of the override table)
+12-24 07:03:42.367 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF_SPLIT=0 applied at frame 11571 (live only for readers of the override table)
+12-24 07:03:42.977 I/nxnative(15874): [dm] [vk] ctl: env DM_VK_GPUPROF_LIST=0 applied at frame 11581 (live only for readers of the override table)
