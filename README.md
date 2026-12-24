@@ -283,7 +283,8 @@ Not fixed here, so nobody takes these patches for "the game works". With patches
 - 7 shaders do not translate (Ampere: a mesh stage's memory modes `0xf800` and `0xb800`, and `cbc`).
 - A mesh shader with a per-primitive `PrimitiveId` output is not drawn through compute (`output built-in 7`).
 - NVN sparse virtual pools have no GPU side on Android (`android/PORTING.md` lists them as left to do), and RE Engine
-  keeps its GPU heap in one. In the character creator the log shows three effects of that:
+  keeps its GPU heap in one. In the character creator, the log of a build with further changes of mine (not
+  published yet; they let the scene's mesh shaders convert) shows three effects of that:
   - `indirect mesh draw record at 0x7880de7ff0 not in placed guest RAM: skipped`: the record of a mesh draw lies in
     the virtual pool, and the mesh emulation looks it up among the placed segments only.
   - A buffer bound at a virtual pool address gets its first contiguous physical run and nothing after it. One
