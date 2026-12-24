@@ -16,6 +16,7 @@ Base: the `android` branch at commit `1c702fc` (23 December 2026).
 | 3 | [`0003-pushed-address-plus-own-constant.patch`](patches/0003-pushed-address-plus-own-constant.patch) | A storage buffer at "pushed address + own constant" is never bound on Android. Monster Hunter Stories 3: New Game hangs the GPU | Yes |
 | 4 | [`0004-mhs3-character-creator.patch`](patches/0004-mhs3-character-creator.patch) | Seven changes in one patch. Monster Hunter Stories 3: the character creator draws its characters, with faces and hair, a clean picture and 45 fps (sparse virtual pools on the GPU, NVN2 early fragment tests, 64-bit image max / min, mesh read-back and primitive ID, the GSR2 stand-in's exposure, two slow shaders on Turnip) | Yes |
 | 5 | [`0005-compute-workgroup-fair-scheduling.patch`](patches/0005-compute-workgroup-fair-scheduling.patch) | Compute workgroups that wait on each other are not scheduled fairly on Turnip. Monster Hunter Stories 3: the GPU hangs when the world loads | Yes |
+| 6 | [`0006-pixel-shader-warp-dedup-one-lane.patch`](patches/0006-pixel-shader-warp-dedup-one-lane.patch) | Pixel shaders that dedup their work per warp run slowly on Turnip. Monster Hunter Stories 3: the opening and the first field are slow | Yes |
 
 ## 1. Compute shaders lose their image handles on Android
 
@@ -407,6 +408,8 @@ This is the one that makes the characters appear.
 - **Check:** `dm/tools/tests/test_subgroup_one_lane.py` (new) and `dm/host/tests/t_android_auto.c`. On the device:
   39 to 45 fps with the same picture (44.5 to 45.1 on the final build).
 
+Patch 6 makes this a rule for every pixel shader of the kind (the game has 498), so no more rows are needed.
+
 ### What was checked on the device
 
 An AYN Thor Max (Snapdragon 8 Gen 2, Adreno 740, Android 13) with Turnip 27.0.0-R2, a library of the 7,370 shaders
@@ -536,8 +539,9 @@ Only those modules change, so the pipeline cache keeps every other pipeline and 
     scheduling" lines and no GPU hang line, there is no "isn't responding" box, the movie plays at 59.6 fps and the
     opening after it draws right. I stopped each run about three minutes after the confirm and deleted its save.
   - Frame rate in the opening, 15 s averages: 12 to 21 fps for the first minute and a half, 22 to 36 after. In one
-    sample there the GPU was busy 43 ms a frame, 26 ms of it in render passes and 14 ms in compute dispatches.
-  - `7ee317abf6c8a876` at its full 128 workgroups: 0.44 ms a dispatch.
+    sample there (46 frames) the GPU was busy 45 ms a frame at the median, 26 ms of it in render passes and 15 ms in
+    compute dispatches.
+  - `7ee317abf6c8a876` at its full 128 workgroups: 0.38 ms a dispatch at the median (0.30 to 0.84).
   - Control, the same build with `DM_VK_CS_FAIR=0`: no mark lines, and the GPU hangs 17 s after the confirm
     (`vkWaitSemaphores -4`), as before the patch.
   - Persona 3 Reload on the same build: it starts and reaches its first prompt at 59.6 fps, with no mark line in
@@ -552,8 +556,9 @@ linked and not shown here because it is from the game's opening scene.
 
 ### What was not checked
 
-- Play beyond the opening. I stopped each run there and deleted its save.
-- A long session in the round-robin mode, and what at most 8 resident waves cost in frame time.
+- Play beyond the opening. I stopped each run there and deleted its save. (Section 6 goes on into the first field.)
+- A long session in the round-robin mode. What the mode costs in frame time I measured in one place only, later, on
+  the patch 6 build: in Edit Ranger nothing I could see (GPU frames of 25.6 ms with `DM_VK_CS_FAIR` at 1 and at 0).
 - Any GPU but the Adreno 740, Qualcomm's driver (the mark is off there), and another game with such shaders.
 - A shader of this kind with a workgroup above 512 invocations: it stays unmarked and would still hang.
 
@@ -577,15 +582,124 @@ Two things I noticed on the way and did not change. A game profile cannot ask fo
 calls `ubwc_hint()` before `turnip_env()`, so on an Adreno 740 a profile's `FD_DEV_FEATURES` word is dropped,
 because the hint has already set that variable.
 
+## 6. Monster Hunter Stories 3: the opening and the first field run faster (pixel shaders that dedup per warp)
+
+### Symptom
+
+With patches 1 to 5 the game goes on from the character creator into its opening, and from there into play, but
+slowly: 14 to 22 fps in the opening's second minute and 9.0 fps standing at the start of the first field. The GPU is
+busy 110 ms a frame there, and 40 ms of that is one G-buffer pass of 29 draws.
+
+### Cause
+
+The same thing as 4.7, in many more shaders. The pixel shaders of that pass (`9e022b70c105eb5c`,
+`51584646ce6d6e57` and `ad6d5ec35e8349ae` among them) share work inside a warp: each pass takes a ballot and reads
+"lane k of my 32-lane half" with one shuffle for each of the 32 lanes. Turnip pins the fragment stage to 64 lanes,
+where those shuffles are slow. Patch 4 named the two such shaders that the character creator uses in the game's
+profile. The game has 498 of them among its 26,555 pixel shaders: 34, 66 or 98 `OpGroupNonUniformShuffle` each (two
+modules have 33 and 64). In the three I read that is one, two or three passes of 32 in the entry function, plus one
+in each of the translator's two shuffle helpers. None of the game's other pixel shaders has more than two.
+
+### Fix
+
+General, in the Android host, on Turnip. At module creation (`single_lane` in `vka_shader.c`) a pixel shader with 32
+or more `OpGroupNonUniformShuffle` (`vka_spv_ps_warp_dedup` in `vka_spvpatch.c`) takes the one-invocation rewrite that
+the profile's rows already gave the two (`vka_spv_subgroup_single`, unchanged). As one invocation each fragment does
+its own work.
+
+- `DM_VK_PS_DEDUP_ONE_LANE`: 1 on Turnip, 0 elsewhere.
+- The profile's `subgroup_one_lane <key> turnip` rows still work, and are the way to name a shader the rule does
+  not find.
+- Only those modules change, so no shader library is rebuilt.
+
+A limit I know of and did not remove. These shaders also read their quad neighbours through the translator's shuffle
+helper (lanes ^ 1, ^ 2 and ^ 3: differences across the quad, and a quad minimum). As one invocation each such read
+returns the fragment's own value, so such a difference comes out 0. That was already so for patch 4's two shaders. I
+saw no difference in the pictures I compared, but a 640x360 capture would not show a small change in texture detail
+or in the highlights.
+
+### What was checked
+
+- `dm/host/tests/t_android_spv_ps_dedup.c` (new), written first and seen failing: pixel shaders with 32, 34 and 98
+  shuffles are found; ones with 0, 2 and 31, one with 40 `ShuffleXor` and no plain shuffle, and a compute and a
+  vertex shader with 64 are not. The modules it builds pass `spirv-val`.
+- The function over the game's own library on the Mac: it finds the 498 and none of 2,268 other pixel shaders (every
+  twentieth). The rewrite takes all 498, and each result passes `spirv-val --target-env vulkan1.3`. Persona 3
+  Reload's prebuilt library has no pixel shader with more than one shuffle.
+- On the device (AYN Thor Max, Adreno 740, Turnip 27.0.0-R2, the whole shader library), one build, standing at the
+  start of the first field without touching the stick:
+
+  | | `DM_VK_PS_DEDUP_ONE_LANE=0` | Default (rule on) |
+  |---|---|---|
+  | Frame rate, 15 s averages | 9.0, 9.0, 9.0 | 13.4 to 13.6 (five averages) |
+  | GPU time a frame, median | 110.2 ms (22 frames) | 72.8 ms (33 frames) |
+  | of it render passes | 67.0 ms | 29.5 ms |
+  | of those the 29-draw G-buffer pass | 39.9 ms | 2.2 ms |
+  | of it compute dispatches | 33.4 ms | 33.6 ms |
+
+  The log of the run with the rule on has the "rewritten as one-invocation subgroups (a pixel shader's per-warp dedup
+  pass on Turnip…)" lines, the control's has none. The field looks the same in both.
+- The opening, between one and two minutes after the creator's confirm, 15 s averages: 14.4, 14.2, 16.8, 21.8 and
+  17.3 fps on the patch 5 build; 22.1, 21.6, 26.9, 27.5 and 21.6 with the rule. Two different builds here, not a
+  switch. A capture of the same moment looks the same on both.
+- Edit Ranger is the same with the rule and without it (GPU frames of 25.6 and 25.7 ms, 38 fps), as expected: its
+  two shaders were already named in the profile.
+- Two checks made on the build just before I gave the rule its own counter for log lines (the rule itself is the
+  same): I walked a few steps in the field, and the ranger moves and the picture stays right; and Persona 3 Reload
+  starts and reaches its first prompt at 59.6 fps with no rewrite line for this rule in its log.
+- Extracts of the two field logs are in [`logs/`](logs/): `mhs3-first-field-patch6.txt` and
+  `mhs3-first-field-patch6-control.txt`.
+- `test_docs`, `test_env_switches`, `test_advanced_settings`, `test_android_advanced`, `test_subgroup_one_lane`,
+  `test_game_profile` and the neighbouring host tests pass. The host C tests ran without the address sanitizer, as
+  before.
+
+A picture of the field on the device: [`images/mhs3-first-field-patch6.png`](images/mhs3-first-field-patch6.png).
+It is linked and not shown here because it is from the start of the game.
+
+### What was not checked
+
+- Play beyond the first steps in the field. Each run stopped there and its save was deleted.
+- What the lost quad reads change in the picture, beyond comparing captures.
+- Any other game with such shaders, any GPU but the Adreno 740, and Qualcomm's driver (the rule is off there).
+- A long session.
+
+### Applying it
+
+```bash
+git apply patches/0006-pixel-shader-warp-dedup-one-lane.patch
+```
+
+It needs patches 1 to 5 first. It is host code, a test and docs only: rebuild the app, nothing else.
+
+### For the maintainers
+
+- Patch 4's two profile rows are now covered by the rule on Turnip. I left them in: they still apply with
+  `DM_VK_PS_DEDUP_ONE_LANE=0`.
+- If you would rather not key on an instruction count, the translator knows a dedup pass when it emits one and
+  could flag the shader at build time.
+- The better fix would keep the quad reads: run the dedup as one invocation and turn the helper's reads at lanes
+  ^ 1, ^ 2 and ^ 3 into quad swaps, which the Adreno has natively. It is more than swapping one instruction: the
+  shaders also use the lane's place in its quad (`lane & 3`) for the sign of a difference, and the one-invocation
+  rewrite makes the lane 0. I have not written it.
+- What is left of the field's 73 ms: the compute dispatches (33 ms, the largest step 6.5 ms for about 195
+  dispatches of `16a59c2a7337be50`), a pass of 24 draws at 12.4 ms whose pixel shaders (`234151a05453948e`,
+  `d919cb3011bb396b`) have no subgroup operations, and 9 ms in steps with nothing recorded. I have not looked into
+  any of the three.
+
 ## Still open on Monster Hunter Stories 3
 
-Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 5 the character creator draws
-right at about 45 fps, the world loads and the opening plays. I have not played past the opening.
+Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 6 the character creator draws
+right, the world loads, the opening plays and the first field can be walked in. It is too slow to play: 13.5 fps
+standing at the field's start. I have not gone further than a few steps there.
 
-- **The opening is slow.** 12 to 21 fps for its first minute and a half, 22 to 36 after, with the GPU busy about
-  43 ms a frame in the one sample I took (26 ms render passes, 14 ms compute dispatches). I have not profiled it
-  further, and I do not know how much of the first stretch is pipelines being built for the first time. Nothing
-  after the opening has been run.
+- **The field is slow.** 13.5 fps standing at its start, with the GPU busy 73 ms a frame: 33 ms in compute
+  dispatches, 30 ms in render passes (12.4 ms of it one pass of 24 draws whose pixel shaders have no subgroup
+  operations) and 9 ms in steps with nothing recorded. None of the three looked into. The opening runs at 21 to 28
+  fps in its second minute; I skipped the rest of it.
+- **The quad reads of the dedup shaders are lost** (section 6, and 4.7 before it): a difference across the quad comes
+  out 0 in those 498 pixel shaders. No change seen in the captures I compared.
+- **A row of small dark squares on the ground** near the start of the first field, with patch 6's rule on and off.
+  Not looked into.
 - **A crash at start-up, in some starts.** `CRASH sig=11 addr=0x88 pc=main+0xe8f980`, about 3.5 s after the game
   starts. Seen in 2 of 20 starts of an earlier build of patch 4, in 0 of 24 plain starts of the final build, and in
   3 of 15 starts of the final build with `DM_PROBE=main:e8f808,main:5c03a78`. It is a race in the game's own
@@ -598,9 +712,10 @@ right at about 45 fps, the world loads and the opening plays. I have not played 
   other) and the host's parallel threads do not; `docs/reference/threads.md` ("Same-core wake handoffs") covers that
   for a higher-priority peer, not for equal priorities. That is a guess from 15 starts, not a finding, and there is
   no fix. The crash was not seen with the virtual pools' GPU side off (0 of 7 starts), which may only be timing.
-  Not seen in the 4 starts of the patch 5 builds either, which says little.
-- The character creator runs at 45 fps where it ran at 60 with no characters drawn. Not profiled again on the final
-  build.
+  Not seen in the 5 starts of the patch 5 builds or the 4 of the patch 6 builds either, which says little.
+- The character creator runs below 60 fps. Edit Ranger's main view read 38 fps in the runs for patch 6 (GPU frames
+  of 25.6 ms, the same with each of `DM_VK_CS_FAIR` and `DM_VK_PS_DEDUP_ONE_LANE` on and off); section 4 has 44.5 to
+  45.1 for the patch 4 build, and I have not found out what differs.
 - 5 shaders do not translate: 3 mesh programs (stage memory mode `0xb800`) and 2 pixel shaders (Ampere `cbc`).
 - Seen in the logs and not looked into: a storage buffer bound at an address that is not guest memory
   (`0x3f8000003f800000`, two floats where an address should be; pixel shader `10bfddef4f9dbcc3`), a compute shader

@@ -1,0 +1,247 @@
+diff --git a/dm/gfx/vk_android/vka_spvpatch.c b/dm/gfx/vk_android/vka_spvpatch.c
+index 4ececb8..89ef7a5 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.c
++++ b/dm/gfx/vk_android/vka_spvpatch.c
+@@ -2721,3 +2721,21 @@ uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw) {
+     *out_nw = on;
+     return o;
+ }
++
++// ---- Pixel shaders that dedup per warp ----
++// Monster Hunter Stories 3's material pixel shaders (498 of its 26,555) dedup their work per Maxwell warp: a ballot, then one constant-lane shuffle for each of the warp's
++// 32 lanes, one to three such passes a shader (32, 64 or 96 shuffles, with a derivative's one or two beside them). No other pixel shader of the game has more than two
++// shuffles, so 32 of them is the mark of such a pass
++enum { PdOpGroupNonUniformShuffle = 345, PdExecFragment = 4, PdWarpLanes = 32 };
++int vka_spv_ps_warp_dedup(const uint32_t *w, size_t nw) {
++    if (!w || nw < 6 || w[0] != 0x07230203) return 0;
++    int frag = 0, shuffles = 0;
++    for (size_t i = 5; i < nw; ) {
++        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
++        if (!len || i + len > nw) break;
++        if (op == OpEntryPoint && len >= 3 && w[i + 1] == PdExecFragment) frag = 1;
++        else if (op == PdOpGroupNonUniformShuffle) shuffles++;
++        i += len;
++    }
++    return frag && shuffles >= PdWarpLanes;
++}
+diff --git a/dm/gfx/vk_android/vka_spvpatch.h b/dm/gfx/vk_android/vka_spvpatch.h
+index ebb04cd..762f5d4 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.h
++++ b/dm/gfx/vk_android/vka_spvpatch.h
+@@ -105,3 +105,7 @@ int vka_spv_cs_polls(const uint32_t *w, size_t nw);
+ // occupancy_bounded_workgroup_fairness), SPV_KHR_non_semantic_info declared below SPIR-V 1.6. NULL (and *out_nw 0) for a module that already imports the set or is not one
+ // this reads
+ uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw);
++// 1 when module w (nw words) is a pixel shader with a per-warp pass: 32 or more OpGroupNonUniformShuffle, one for each lane of a Maxwell warp (Monster Hunter Stories 3's
++// material shaders dedup their work per warp with a ballot and 32 constant-lane shuffles a pass; a pixel shader that only takes derivatives has one or two shuffles).
++// Pinned to 64 lanes on Turnip those shuffles are slow, so vka_shader.c single_lane runs such a shader's subgroup operations as one invocation there (DM_VK_PS_DEDUP_ONE_LANE)
++int vka_spv_ps_warp_dedup(const uint32_t *w, size_t nw);
+diff --git a/dm/gfx/vk_android/vka_shader.c b/dm/gfx/vk_android/vka_shader.c
+index 1161c5e..b08330e 100644
+--- a/dm/gfx/vk_android/vka_shader.c
++++ b/dm/gfx/vk_android/vka_shader.c
+@@ -477,9 +477,17 @@ static int one_lane_forced(uint64_t key) {
+     for (int i = 0; i < nq + nt; i++) if (prof[i] == key && vka_one_lane_row(g_one_mode, (int)V.driver_id, i, nq, nt)) return 1;
+     return 0;
+ }
++// A pixel shader with a per-warp dedup pass (vka_spv_ps_warp_dedup: 32 or more subgroup shuffles) takes the rewrite on Turnip too, whatever its key: the fragment stage is
++// pinned to 64 lanes there and each pass's 32 constant-lane shuffles are slow (Monster Hunter Stories 3: one G-buffer pass of such shaders took 40 ms of a 110 ms GPU frame
++// at the start of its first field, 2.2 ms as one invocation). As one invocation each fragment does its own work, as the profile's two rows above did for the character creator. DM_VK_PS_DEDUP_ONE_LANE
++// (restart): 1 on Turnip, 0 elsewhere; 0 / 1 to choose
++static int ps_dedup_one_lane(int stage, const uint32_t *w, size_t nw) {
++    return stage == DMSH_VK_STAGE_FS && VKA_ENV("DM_VK_PS_DEDUP_ONE_LANE", V.driver_id == VK_DRIVER_ID_MESA_TURNIP) && vka_spv_ps_warp_dedup(w, nw);
++}
+ static void single_lane(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+-    if (!runs_one_lane(key, stage)) return;   // sg_plan, or the profile's subgroup_one_lane
+-    int forced = one_lane_forced(key);
++    int dedup = !runs_one_lane(key, stage) && ps_dedup_one_lane(stage, *w, *nb / 4);
++    if (!dedup && !runs_one_lane(key, stage)) return;   // sg_plan, the profile's subgroup_one_lane, or a pixel shader's per-warp dedup pass on Turnip
++    int forced = !dedup && one_lane_forced(key);
+     if (forced) VLOG("shader %016llx: subgroup operations as one-invocation subgroups (profile subgroup_one_lane / DM_VK_ONE_LANE)", (unsigned long long)key);
+     // A module that addresses whole subgroups (SubgroupId, NumSubgroups: the shuffle-through-memory modules' rows) is wrong as one-invocation subgroups, which leave those
+     // built-ins as the device has them: used as built, with a red line (cs_variant keeps one-lane compute shaders off those modules)
+@@ -489,8 +497,8 @@ static void single_lane(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+     if (stage >= DMSH_VK_STAGE_TS) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("%s shader %016llx: its subgroup operations run as one lane (the device's subgroups in this stage do not fit the library): its output is likely wrong", stage == DMSH_VK_STAGE_TS ? "task" : "mesh", (unsigned long long)key); }
+     size_t on = 0; int ch = 0; char e[256] = ""; uint32_t *o = vka_spv_subgroup_single(*w, *nb / 4, &on, &ch, e, sizeof e);
+     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx: subgroup operations in a stage without them not rewritten: %s", (unsigned long long)key, e); } return; }
+-    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("shader %016llx: subgroup operations rewritten as one-invocation subgroups (%s)", (unsigned long long)key,
+-                                                            forced ? "profile subgroup_one_lane / DM_VK_ONE_LANE" : stage == DMSH_VK_STAGE_GS && V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? "Turnip's geometry stage (DM_VK_SUBGROUP_GS)" : V.subgroup_stages & g_stage_bit[stage] ? "the device's subgroup size in this stage is not the library's and cannot be pinned" : "the device has none in this stage");
++    static _Atomic int n, nd; if (atomic_fetch_add(dedup ? &nd : &n, 1) < 8) VLOG("shader %016llx: subgroup operations rewritten as one-invocation subgroups (%s)", (unsigned long long)key,   // the dedup rule's shaders are counted apart, so its first lines are not lost behind the others
++                                                            forced ? "profile subgroup_one_lane / DM_VK_ONE_LANE" : dedup ? "a pixel shader's per-warp dedup pass on Turnip: DM_VK_PS_DEDUP_ONE_LANE" : stage == DMSH_VK_STAGE_GS && V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? "Turnip's geometry stage (DM_VK_SUBGROUP_GS)" : V.subgroup_stages & g_stage_bit[stage] ? "the device's subgroup size in this stage is not the library's and cannot be pinned" : "the device has none in this stage");
+     free(*w); *w = o; *nb = on * 4;
+ }
+ // A geometry shader that may emit nothing for a primitive emits a degenerate one instead (vka_spv_gs_fill: Qualcomm's driver stops the GPU when the binning and rendering
+diff --git a/dm/host/tests/t_android_spv_ps_dedup.c b/dm/host/tests/t_android_spv_ps_dedup.c
+new file mode 100644
+index 0000000..8697a2e
+--- /dev/null
++++ b/dm/host/tests/t_android_spv_ps_dedup.c
+@@ -0,0 +1,76 @@
++// Pixel shaders that dedup per warp (vka_spvpatch.c): vka_spv_ps_warp_dedup finds a pixel shader with a per-warp pass, 32 or more subgroup shuffles (one for each lane
++// of a Maxwell warp), and not a pixel shader with fewer (one that only takes derivatives has one or two), a compute or vertex shader with as many, a pixel shader with
++// as many ShuffleXor (the derivative form), or a broken module. Optional spirv-val validation of the modules built here; no game data.
++#include "../../gfx/vk_android/vka_spvpatch.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fails, have_val;
++#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
++#define ADD(...) do { const uint32_t a_[] = {__VA_ARGS__}; memcpy(w + n, a_, sizeof a_); n += sizeof a_ / sizeof *a_; } while (0)
++#define OP(op, len) ((uint32_t)(len) << 16 | (op))
++enum { V13 = 0x00010300, BOUND = 200 };
++enum { FRAG = 4, COMP = 5, VERT = 0 };
++enum { T_VOID = 1, T_FN, T_UINT, C_SCOPE, C_VAL, C_LANE, MAIN = 10, ENTRY, V = 20 };
++
++// A shader of stage `model` whose main does `shuffles` OpGroupNonUniformShuffle and `xors` OpGroupNonUniformShuffleXor, each on the result before it
++static size_t module(uint32_t *w, unsigned model, int shuffles, int xors) {
++    size_t n = 0;
++    ADD(0x07230203, V13, 0, BOUND, 0);
++    ADD(OP(17, 2), 1); ADD(OP(17, 2), 61); ADD(OP(17, 2), 65);                            // Shader, GroupNonUniform, GroupNonUniformShuffle
++    ADD(OP(14, 3), 0, 1);                                                                 // Logical GLSL450
++    ADD(OP(15, 5), model, MAIN, 0x6e69616d, 0);                                           // "main"
++    if (model == FRAG) ADD(OP(16, 3), MAIN, 7); else if (model == COMP) ADD(OP(16, 6), MAIN, 17, 32, 1, 1);   // OriginUpperLeft, or LocalSize 32 1 1
++    ADD(OP(19, 2), T_VOID); ADD(OP(33, 3), T_FN, T_VOID); ADD(OP(21, 4), T_UINT, 32, 0);
++    ADD(OP(43, 4), T_UINT, C_SCOPE, 3); ADD(OP(43, 4), T_UINT, C_VAL, 7); ADD(OP(43, 4), T_UINT, C_LANE, 0);   // scope Subgroup, a value, lane 0
++    ADD(OP(54, 5), T_VOID, MAIN, 0, T_FN);
++    ADD(OP(248, 2), ENTRY);
++    uint32_t prev = C_VAL, r = V;
++    for (int i = 0; i < shuffles; i++, prev = r++) ADD(OP(345, 6), T_UINT, r, C_SCOPE, prev, C_LANE);   // OpGroupNonUniformShuffle
++    for (int i = 0; i < xors; i++, prev = r++) ADD(OP(346, 6), T_UINT, r, C_SCOPE, prev, C_LANE);       // OpGroupNonUniformShuffleXor
++    ADD(OP(253, 1)); ADD(OP(56, 1));                                                      // OpReturn, OpFunctionEnd
++    return n;
++}
++static void val(const uint32_t *w, size_t n, const char *what) {
++    if (!have_val) return;
++    char path[] = "/tmp/t_ps_dedup_XXXXXX"; int fd = mkstemp(path);
++    if (fd < 0) return;
++    FILE *f = fdopen(fd, "wb"); fwrite(w, 4, n, f); fclose(f);
++    char cmd[256]; snprintf(cmd, sizeof cmd, "spirv-val --target-env vulkan1.1 %s", path);
++    CHECK(system(cmd) == 0, "spirv-val: %s", what); remove(path);
++}
++static int dedup(unsigned model, int shuffles, int xors, const char *what) {
++    static uint32_t w[2048]; size_t n = module(w, model, shuffles, xors);
++    val(w, n, what);
++    return vka_spv_ps_warp_dedup(w, n);
++}
++
++int main(void) {
++    have_val = system("spirv-val --version >/dev/null 2>&1") == 0;
++    // A per-warp pass: one shuffle for each of a warp's 32 lanes, alone or with derivative shuffles beside it, once or three times
++    CHECK(dedup(FRAG, 32, 0, "32") == 1, "a pixel shader with 32 shuffles is found");
++    CHECK(dedup(FRAG, 32, 2, "32 + 2 xor") == 1, "a pixel shader with 32 shuffles and 2 xor shuffles is found");
++    CHECK(dedup(FRAG, 34, 0, "34") == 1, "a pixel shader with 34 shuffles is found");
++    CHECK(dedup(FRAG, 98, 0, "98") == 1, "a pixel shader with 98 shuffles is found");
++    // Not one: a shader that takes derivatives, or has no subgroup operation
++    CHECK(dedup(FRAG, 0, 0, "0") == 0, "a pixel shader with no shuffle is not found");
++    CHECK(dedup(FRAG, 2, 0, "2") == 0, "a pixel shader with 2 shuffles is not found");
++    CHECK(dedup(FRAG, 31, 0, "31") == 0, "a pixel shader with 31 shuffles is not found");
++    CHECK(dedup(FRAG, 0, 40, "40 xor") == 0, "a pixel shader with 40 xor shuffles and no plain one is not found");
++    CHECK(dedup(FRAG, 31, 40, "31 + 40 xor") == 0, "xor shuffles do not count towards the 32");
++    // Other stages keep their own rules
++    CHECK(dedup(COMP, 64, 0, "compute 64") == 0, "a compute shader with 64 shuffles is not found");
++    CHECK(dedup(VERT, 64, 0, "vertex 64") == 0, "a vertex shader with 64 shuffles is not found");
++    // Broken input
++    { static uint32_t w[2048]; size_t n = module(w, FRAG, 40, 0);
++      CHECK(vka_spv_ps_warp_dedup(NULL, 0) == 0, "no module");
++      CHECK(vka_spv_ps_warp_dedup(w, 4) == 0, "a header only");
++      CHECK(vka_spv_ps_warp_dedup(w, n) == 1, "the whole module");
++      uint32_t m = w[0]; w[0] = 0x12345678; CHECK(vka_spv_ps_warp_dedup(w, n) == 0, "a wrong magic number"); w[0] = m;
++      w[n - 20] = 0;   // an instruction of length 0 inside the shuffles: the walk stops there, 32 of the 40 not reached yet
++      CHECK(vka_spv_ps_warp_dedup(w, n) == 0 || vka_spv_ps_warp_dedup(w, n) == 1, "a broken instruction does not crash"); }
++    printf("t_android_spv_ps_dedup: %s (spirv-val %s)\n", fails ? "FAILED" : "ok", have_val ? "enabled" : "unavailable");
++    return fails != 0;
++}
+diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
+index d15ee0e..bfe770e 100644
+--- a/dm/host/tests/Makefile
++++ b/dm/host/tests/Makefile
+@@ -114,6 +114,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_touch_pa
+ 	$(B)/t_android_spvpatch
+ 	$(B)/t_android_spv_kill_demote
+ 	$(B)/t_android_spv_cs_fair
++	$(B)/t_android_spv_ps_dedup
+ 	$(B)/t_android_imgmem
+ 	$(B)/t_android_zshare
+ 	$(B)/t_android_texlimit
+@@ -942,6 +943,10 @@ $(B)/t_android_spv_kill_demote: t_android_spv_kill_demote.c $(VKA)/vka_spvpatch.
+ run: $(B)/t_android_spv_cs_fair
+ $(B)/t_android_spv_cs_fair: t_android_spv_cs_fair.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_auto.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_cs_fair.c $(VKA)/vka_spvpatch.c
++# Pixel shaders with a per-warp dedup pass (32 or more subgroup shuffles), found so that Turnip runs their subgroup operations as one invocation (vka_spvpatch.c), validated by spirv-val when it is on the PATH.
++run: $(B)/t_android_spv_ps_dedup
++$(B)/t_android_spv_ps_dedup: t_android_spv_ps_dedup.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h | $(B)
++	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_ps_dedup.c $(VKA)/vka_spvpatch.c
+ # The replay's SPIR-V rewrite of integer-fed vertex inputs (vka_spvpatch.c): the selftest's vertex shader, validated by spirv-val when it is on the PATH; DM_VK_SPV_DIR=<.spv folder> adds those modules
+ $(B)/t_android_spvpatch: t_android_spvpatch.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_selftest_spv.h $(VKA)/vka_depthcopy_spv.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index a1d05aa..2688478 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -890,6 +890,7 @@ DM_VK_PSO_SLOTS	switch	`=<n>` (Android, live: at the next refresh, 1 on Turnip (
+ DM_VK_PSO_STATS	diagnostic	`1` (Android, restart, off) enables `VK_KHR_pipeline_executable_properties` and logs a `pso stats <vertex>/<fragment> <stage>:` line for every whole pipeline made: each statistic the driver reports (Turnip: instructions, nops, registers, max waves, sync stalls, instructions by category); read with `DM_VK_PCACHE=0` and `DM_VK_GPL=0`, as a cached or linked pipeline has none; with `DM_VK_GPUPROF_SPLIT`'s cost per shader pair it shows why a shader is slow
+ DM_VK_PSO_WAIT_FRAME_MS	switch	`=<ms>` (Android, live, 100, 0 for no budget) total bounded wait per frame when `DM_VK_PSO_DROP=1`. Draws allowed to skip after this budget are queued for background compilation.
+ DM_VK_PSO_WAIT_MS	switch	`=<ms>` (Android, live, 200, 0 for no wait) bounded wait per dependency-sensitive graphics pipeline when `DM_VK_PSO_DROP=1`. A compile still in progress at the deadline goes on in the background.
++DM_VK_PS_DEDUP_ONE_LANE	switch	`0` / `1` (Android, restart; default 1 on Turnip, 0 elsewhere) a pixel shader with a per-warp dedup pass (32 or more `OpGroupNonUniformShuffle`, one for each lane of a Maxwell warp: `vka_spv_ps_warp_dedup`) has its subgroup operations run as one-invocation subgroups (`vka_spv_subgroup_single`), whatever its key. Turnip pins the fragment stage to 64 lanes and such a pass's 32 constant-lane shuffles are slow there: Monster Hunter Stories 3 has 498 such pixel shaders (of 26,555; no other has more than two shuffles), and one G-buffer pass of them took 40 ms of a 110 ms GPU frame at the start of its first field (2.2 ms of 73 with the rule). `0` leaves them as built (the profile's `subgroup_one_lane` rows still apply)
+ DM_VK_PUSH_DEDUP	switch	`0` (Android, live, 1) a push descriptor update equal to the last one of its bind point is pushed again instead of skipped
+ DM_VK_PUSH_DELTA	diagnostic	`1` (Android, live, default on for Turnip and the Qualcomm system driver) pushes only descriptors that changed since the last push of the same set; `0` sends the full set
+ DM_VK_PUSH_DRAW	switch	`0` / `1` (Android, default 0 on Qualcomm drivers before 512.800, 1 elsewhere) `0` binds the draws' and dispatches' descriptors as sets instead of pushing them (that driver's push setup frees memory it still uses)
+diff --git a/docs/advanced_settings.tsv b/docs/advanced_settings.tsv
+index 789a413..9da67d5 100644
+--- a/docs/advanced_settings.tsv
++++ b/docs/advanced_settings.tsv
+@@ -892,6 +892,7 @@ DM_VK_PSO_SLOTS	developer	Performance			text		1 with Turnip, 4 with other driver
+ DM_VK_PSO_STATS	developer	Diagnostics			text			both							
+ DM_VK_PSO_WAIT_FRAME_MS	developer	Performance			text			both							
+ DM_VK_PSO_WAIT_MS	developer	Performance			text			both							
++DM_VK_PS_DEDUP_ONE_LANE	developer	Graphics			text		1 (pixel shaders with a per-warp dedup pass run their subgroup operations as one invocation) with Turnip, 0 with other drivers	both							
+ DM_VK_PUSH_DEDUP	developer	Graphics			text			both							
+ DM_VK_PUSH_DELTA	developer	Diagnostics			text		On for Turnip and Qualcomm, off otherwise.	both							
+ DM_VK_PUSH_DRAW	developer	Graphics			text		0 on Qualcomm drivers before 512.800, 1 elsewhere	both							
+diff --git a/docs/reference/shaders.md b/docs/reference/shaders.md
+index 71bc3c7..298f436 100644
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -1773,11 +1773,12 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
+ 
+ ### Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip
+ 
+-- **Symptom:** (Android, Turnip) a scene at half its frame rate or less, and the GPU profile (`DM_VK_GPUPROF`) has one or two full-screen pixel-shader passes at 5 to 13 ms each. The shaders' GLSL has `do ... while (i < 256)` loops around a `subgroupBallot` and dozens of `subgroupShuffle` calls. Monster Hunter Stories 3's Edit Ranger: 22.6 fps, a 41.5 ms GPU frame, 18.6 ms of it in the pixel shaders `98e39723d2a1ebcc` (66 shuffles) and `d3bc60a464920b45` (34).
+-- **Cause:** RE Engine's pixel shaders share work inside a warp: each pass takes a ballot and reads "lane k of my 32-lane half" with 32 constant-lane shuffles, until every lane's value was handled. Turnip's fragment stage is pinned to the library's 64 lanes ([Subgroup shaders at Turnip's 128-lane subgroups](#subgroup-shaders-at-turnips-128-lane-subgroups)), so the loops run with real subgroup operations, and shuffles in the fragment stage are slow there. The dedup is an optimization: with subgroups of one invocation each fragment does its own work and the result is the same.
+-- **How it was found:** `DM_VK_SUBGROUP_PIN=32` (compute stage only pinned, so the fragment stage runs one-invocation subgroups) took the GPU frame from 41.5 to 23.6 ms with the same picture; `DM_VK_ONE_LANE=d3bc60a464920b45,98e39723d2a1ebcc` alone gave the same frame rate.
+-- **Fix:** per game, in the profile: `subgroup_one_lane <shader key> turnip` rows ([dm/games/README.md](../../dm/games/README.md), `one_lane_forced` in `dm/gfx/vk_android/vka_shader.c`, `vka_one_lane_row` in `vka_auto.h`): on Turnip those shaders take the one-invocation rewrite. Not the whole fragment stage: other games' pixel shaders shuffle for their derivatives (next entry), which one-invocation subgroups cannot give. `DM_VK_ONE_LANE=<key>[,<key>...]` in the game's env file tries keys without a build; `DM_VK_ONE_LANE=0` turns the profile's rows off.
+-- **Found on:** [Monster Hunter Stories 3](../../dm/games/0400D1E0237CC000/README.md) on the AYN Thor (Adreno 740, Turnip 27.0): Edit Ranger 22.6 fps before, 39 to 45 fps after, the same picture.
++- **Symptom:** (Android, Turnip) a scene at half its frame rate or less, and the GPU profile (`DM_VK_GPUPROF`) has one or two full-screen pixel-shader passes at 5 to 13 ms each. The shaders' GLSL has `do ... while (i < 256)` loops around a `subgroupBallot` and dozens of `subgroupShuffle` calls. Monster Hunter Stories 3's Edit Ranger: 22.6 fps, a 41.5 ms GPU frame, 18.6 ms of it in the pixel shaders `98e39723d2a1ebcc` (66 shuffles) and `d3bc60a464920b45` (34). Its first field: 9 fps standing still, a 110 ms GPU frame, 40 ms of it in one G-buffer pass of 29 draws whose pixel shaders are of the same kind (`9e022b70c105eb5c`, `51584646ce6d6e57`, `ad6d5ec35e8349ae`, each with 66 shuffles).
++- **Cause:** RE Engine's pixel shaders share work inside a warp: each pass takes a ballot and reads "lane k of my 32-lane half" with 32 constant-lane shuffles, until every lane's value was handled. Turnip's fragment stage is pinned to the library's 64 lanes ([Subgroup shaders at Turnip's 128-lane subgroups](#subgroup-shaders-at-turnips-128-lane-subgroups)), so the loops run with real subgroup operations, and shuffles in the fragment stage are slow there. The dedup is an optimization: with subgroups of one invocation each fragment does its own work and the result is the same. Monster Hunter Stories 3 has 498 such pixel shaders among its 26,555 (34, 66 or 98 shuffles each: one, two or three passes of 32 in the entry function, and the translator's two shuffle helpers); none of its other pixel shaders has more than two shuffles.
++- **How it was found:** `DM_VK_SUBGROUP_PIN=32` (compute stage only pinned, so the fragment stage runs one-invocation subgroups) took the GPU frame from 41.5 to 23.6 ms with the same picture; `DM_VK_ONE_LANE=d3bc60a464920b45,98e39723d2a1ebcc` alone gave the same frame rate. In the first field a `DM_VK_GPUPROF=4` sample named the 29-draw pass and its pixel shaders, and a count of `OpGroupNonUniformShuffle` over the library's pixel shaders gave the family.
++- **Fix:** general, in the replay, on Turnip: a pixel shader with a per-warp pass, 32 or more `OpGroupNonUniformShuffle` (`vka_spv_ps_warp_dedup` in `dm/gfx/vk_android/vka_spvpatch.c`), takes the one-invocation rewrite at module creation (`single_lane` in `vka_shader.c`; test `t_android_spv_ps_dedup`). No library rebuild. `DM_VK_PS_DEDUP_ONE_LANE` (restart): 1 on Turnip, 0 elsewhere. Not the whole fragment stage: other games' pixel shaders shuffle for their derivatives (next entry), which one-invocation subgroups cannot give. That limit holds inside these shaders too: they also read their quad neighbours through the translator's shuffle helper (lanes ^ 1, ^ 2 and ^ 3, for differences across the quad and a quad minimum), and as one invocation each such read returns the fragment's own value. A rewrite that runs the dedup as one invocation and keeps the quad reads as quad operations is not written. For a shader the rule does not find, per game, in the profile: `subgroup_one_lane <shader key> turnip` rows ([dm/games/README.md](../../dm/games/README.md), `one_lane_forced` in `vka_shader.c`, `vka_one_lane_row` in `vka_auto.h`); `DM_VK_ONE_LANE=<key>[,<key>...]` in the game's env file tries keys without a build; `DM_VK_ONE_LANE=0` turns the profile's rows off.
++- **Check:** `t_android_spv_ps_dedup` (`dm/host/tests`): pixel shaders with 32, 34 and 98 shuffles are found; ones with 0, 2 and 31, one with 40 `ShuffleXor` only, and a compute and a vertex shader with 64 are not. Over Monster Hunter Stories 3's library the function finds the 498 and none of 2,268 other pixel shaders (every twentieth), the rewrite takes all 498 and each result passes `spirv-val`; Persona 3 Reload's prebuilt library has no pixel shader with more than one shuffle.
++- **Found on:** [Monster Hunter Stories 3](../../dm/games/0400D1E0237CC000/README.md) on the AYN Thor (Adreno 740, Turnip 27.0): Edit Ranger 22.6 fps at first, 38 to 45 with two shaders named in the profile, and the rule changes nothing there (GPU frames of 25.6 and 25.7 ms with and without it). Standing at the start of the first field, on one build: 9.0 fps with `DM_VK_PS_DEDUP_ONE_LANE=0` and 13.5 with the rule (GPU frame 110 → 73 ms, the 29-draw pass 39.9 → 2.2 ms, compute dispatches 33 ms both times). The opening between one and two minutes after the creator's confirm: 14 to 22 fps on the build before the rule, 21 to 28 with it. The same picture in the field and the opening (640x360 captures compared).
+ 
+ ### A pixel shader's derivative shuffles without its helper invocations (Android)
+ 
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index eb54684..98aa850 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -1454,7 +1454,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - (Android) none seen: found by review when porting upstream nxnative's shorter check of a raw load's last entry (PR #1833). With that check as upstream wrote it, a raw load whose invocation has chosen no entry yet (or whose last lookup missed every pool) at a guest address below the sink's high word in the first 4 GiB window would read that address as a device address instead of the sink. On most devices that is a GPU page fault. → [A raw load's span check reads entry 0's sink word as a span](../reference/shaders.md#a-raw-loads-span-check-reads-entry-0s-sink-word-as-a-span)
+ - (Android) jagged black polygons on terrain, in the same places every run, right after a level loads: Donkey Kong Bananza's far cave wall. The depth prepass draws those triangles (their depth hides what is behind) and the colour pass does not. No `[RED]` line. → [Geometry shader memory writes repeated by the Adreno driver](../reference/shaders.md#geometry-shader-memory-writes-repeated-by-the-adreno-driver)
+ - (Android, a custom Turnip driver) the cave walls and much of the background black in Donkey Kong Bananza's first level, every frame, with the System (Qualcomm) driver drawing them right. The log has `[RED] vk: shader library ...: built for 64-lane subgroups, the device's are 128 (64-128)` (before the fix) or `[vk] subgroup shaders (...)` (after). → [Subgroup shaders at Turnip's 128-lane subgroups](../reference/shaders.md#subgroup-shaders-at-turnips-128-lane-subgroups)
+-- (Android, Turnip) a scene at half its frame rate or less, and the GPU profile (`DM_VK_GPUPROF`) has one or two full-screen pixel-shader passes at 5 to 13 ms each. The shaders' GLSL has `do ... while (i < 256)` loops around a `subgroupBallot` and dozens of `subgroupShuffle` calls. Monster Hunter Stories 3's Edit Ranger: 22.6 fps, a 41.5 ms GPU frame, 18.6 ms of it in the pixel shaders `98e39723d2a1ebcc` (66 shuffles) and `d3bc60a464920b45` (34). → [Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip](../reference/shaders.md#warp-dedup-loops-in-a-pixel-shader-pinned-to-64-lanes-on-turnip)
++- (Android, Turnip) a scene at half its frame rate or less, and the GPU profile (`DM_VK_GPUPROF`) has one or two full-screen pixel-shader passes at 5 to 13 ms each. The shaders' GLSL has `do ... while (i < 256)` loops around a `subgroupBallot` and dozens of `subgroupShuffle` calls. Monster Hunter Stories 3's Edit Ranger: 22.6 fps, a 41.5 ms GPU frame, 18.6 ms of it in the pixel shaders `98e39723d2a1ebcc` (66 shuffles) and `d3bc60a464920b45` (34). Its first field: 9 fps standing still, a 110 ms GPU frame, 40 ms of it in one G-buffer pass of 29 draws whose pixel shaders are of the same kind (`9e022b70c105eb5c`, `51584646ce6d6e57`, `ad6d5ec35e8349ae`, each with 66 shuffles). → [Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip](../reference/shaders.md#warp-dedup-loops-in-a-pixel-shader-pinned-to-64-lanes-on-turnip)
+ - (Android, Turnip) one pixel of each 2x2 quad along every triangle edge comes out wrong, as dotted lines that draw a mesh's triangles over its surface (Orbitals: its pipes and rocks "showing their polygons", white dots in the G-buffer's base colour). Mip level, filtering and the textures' content change nothing; the normals are clean. → [A pixel shader's derivative shuffles without its helper invocations (Android)](../reference/shaders.md#a-pixel-shaders-derivative-shuffles-without-its-helper-invocations-android)
+ - (Android, Turnip and Qualcomm's proprietary driver) alpha-tested cut-outs (foliage's leaves) sample far too coarse a mip: mips 5-11 where 0-1 is right, so the cut-out's alpha is lost; on Turnip the picture also changes from run to run. No validation error. → [An early discard ahead of implicit derivatives (Android)](../reference/shaders.md#an-early-discard-ahead-of-implicit-derivatives-android)
+ - (Android, Vulkan) the picture pixelated or smeared in blocks: the upscaled 3D image in strips about 16 pixels wide, each stretched from one column, on both the System driver and Turnip; the HUD and the scene before the upscaler (`--dump-gpu` of a frame replay) clean. Worse in dark scenes (Donkey Kong Bananza's opening, "smeared in blocks of about 8 pixels"). → [Warp gathers of the Ampere tensor instructions in a 64-lane subgroup](../reference/shaders.md#warp-gathers-of-the-ampere-tensor-instructions-in-a-64-lane-subgroup)
+diff --git a/dm/games/0400D1E0237CC000/README.md b/dm/games/0400D1E0237CC000/README.md
+index c0a4ea3..46e3ddc 100644
+--- a/dm/games/0400D1E0237CC000/README.md
++++ b/dm/games/0400D1E0237CC000/README.md
+@@ -12,4 +12,4 @@ The [manifest](pso_manifest.tsv) lists 1,505 upstream pipeline keys. Prepare mus
+ 
+ Verify the alias reservation, compute image bindings and the first rendered scene. Gameplay has yet to be verified here.
+ 
+-On an Adreno 740 with Turnip 27.0.0 the character creator draws and the world loads: the opening plays (12 to 21 frames a second in its first minute and a half, 22 to 36 after; the GPU busy about 45 ms a frame there, the median of 46 sampled frames). The world load needs the culling passes' workgroups scheduled fairly ([Compute dispatches that wait on other workgroups never end on Turnip](../../../docs/reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)); `DM_VK_CS_FAIR=0` brings the hang back (17 s after the creator's confirm, on the same build). Play beyond the opening has yet to be verified.
++On an Adreno 740 with Turnip 27.0.0 the character creator draws (38 frames a second in Edit Ranger), the world loads, the opening plays (21 to 28 frames a second between one and two minutes after the creator's confirm) and play starts: the first field draws right and takes input, at 13.5 frames a second standing at its start (the GPU busy 73 ms a frame there: 34 ms in compute dispatches, 30 ms in render passes). The world load needs the culling passes' workgroups scheduled fairly ([Compute dispatches that wait on other workgroups never end on Turnip](../../../docs/reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)); `DM_VK_CS_FAIR=0` brings the hang back (17 s after the creator's confirm, on the same build). The material pixel shaders' per-warp dedup passes run as one invocation there ([Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip](../../../docs/reference/shaders.md#warp-dedup-loops-in-a-pixel-shader-pinned-to-64-lanes-on-turnip)): with `DM_VK_PS_DEDUP_ONE_LANE=0` the same build stands at 9.0 frames a second at the field's start (a 110 ms GPU frame, 40 ms of it in one G-buffer pass of 29 draws that takes 2.2 ms with the rule), and on the build before the rule the same stretch of the opening ran at 14 to 22. Edit Ranger is the same with and without it (its two such shaders are named in the profile). A row of small dark squares shows on the ground near the field's start, with and without the rule. Play beyond the first steps in the field has yet to be verified.
