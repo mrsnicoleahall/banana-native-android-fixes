@@ -1,0 +1,54 @@
+# Monster Hunter Stories 3 (0400D1E0237CC000), AYN Thor Max, Turnip 27.0.0-R2, patches 1 to 5, no environment switches.
+# Extract of the log: build, driver, fair-scheduling marks, frame rates (15 s averages), red lines. The creator's confirm is at 02:35:41.
+12-24 02:34:07.371 I/nxnative(22037): [nxlaunch] build Banana Native test · android@1c702fc+dirty · signer <masked>
+12-24 02:34:07.380 I/nxnative(22037): [nxlaunch] [readiness] 0400D1E0237CC000: PASS; Turnip Adreno (TM) 740, Vulkan 1.4.367; driver Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, version 0x6863063, custom driver Turnip_27.0.0-R2; RAM 14.9 GiB, Android SDK 33
+12-24 02:34:07.382 I/nxnative(22037): [nxlaunch] GPU driver: Turnip 27.0.0-R2 (Vulkan 1.4.367) (<app files>) (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+12-24 02:34:07.936 W/nxnative(22037): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetCommandMemorySize (x0=0x7a13b5f330 x1=0x401a4474ac x2=0x1e00000)
+12-24 02:34:07.936 W/nxnative(22037): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetControlMemorySize (x0=0x7a13b5f330 x1=0x401a4474b0 x2=0x1)
+12-24 02:34:07.936 W/nxnative(22037): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetComputeMemorySize (x0=0x7a13b5f330 x1=0x401a4474b4 x2=0x1)
+12-24 02:34:07.971 W/nxnative(22037): [dm] [RED] NVN unimplemented function called: nvnCommandBufferSetFloatBlendClamp (x0=0x401930d850 x1=0x1 x2=0x20)
+12-24 02:34:08.181 W/nxnative(22037): [dm] [RED] NVN unimplemented function called: nvnWindowGetNumActiveTextures (x0=0x4019316210 x1=0x4a1ffefc78 x2=0xbe1cefd2)
+12-24 02:34:08.849 I/nxnative(22037): [dm] [vk] compute shader 7ee317abf6c8a876: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.851 I/nxnative(22037): [dm] [vk] compute shader 7ee317abf6c8a876: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.853 I/nxnative(22037): [dm] [vk] compute shader 3b26cbdba5da8a29: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.853 W/nxnative(22037): [dm] [RED] vk: compute shader b5f67feab2ff1c87: images and textures at bindings 0x1000 (uint) / 0 (int) not retyped for their integer textures: bindings 0x1000 are not image or texture variables; the base module, which reads them as floats
+12-24 02:34:08.853 I/nxnative(22037): [dm] [vk] compute shader 3b26cbdba5da8a29: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.853 I/nxnative(22037): [dm] [vk] compute shader 8be5bfe67e4231ed: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.855 I/nxnative(22037): [dm] [vk] compute shader 8be5bfe67e4231ed: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.862 I/nxnative(22037): [dm] [vk] compute shader 7ee317abf6c8a876: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:08.863 I/nxnative(22037): [dm] [vk] compute shader 8be5bfe67e4231ed: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)
+12-24 02:34:09.166 I/nxnative(22037): [dm] [vk] virtual pools: 1 with a GPU side, 397 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 1 that had changes
+12-24 02:34:09.179 I/nxnative(22037): [dm] [vk] virtual pools: 2 with a GPU side, 424 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 2 that had changes
+12-24 02:34:09.535 I/nxnative(22037): [dm] [vk] virtual pools: 2 with a GPU side, 850 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 4 that had changes
+12-24 02:34:09.574 W/nxnative(22037): [dm] [RED] vk: ClearTexture with channel mask 0x7 is not on Vulkan yet: skipped
+12-24 02:34:09.887 I/nxnative(22037): [dm] [vk] virtual pools: 2 with a GPU side, 1005 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 8 that had changes
+12-24 02:34:10.196 I/nxnative(22037): [dm] [vk] fps: 39.6 game frames a second (25.3 ms), 39.6 presented
+12-24 02:34:10.197 I/nxnative(22037): [dm] [vk] virtual pools: 2 with a GPU side, 1024 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 16 that had changes
+12-24 02:34:10.334 I/nxnative(22037): [dm] [vk] virtual pools: 1024 pages unbound before their segment's memory is freed
+12-24 02:34:12.419 I/nxnative(22037): [dm] [vk] virtual pools: 2 with a GPU side, 994 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 32 that had changes
+12-24 02:34:25.296 I/nxnative(22037): [dm] [vk] fps: 59.6 game frames a second (16.8 ms), 59.6 presented
+12-24 02:34:40.401 I/nxnative(22037): [dm] [vk] fps: 59.6 game frames a second (16.8 ms), 59.6 presented
+12-24 02:34:55.500 I/nxnative(22037): [dm] [vk] fps: 59.4 game frames a second (16.8 ms), 59.4 presented
+12-24 02:35:01.346 I/nxnative(22037): [dm] [vk] virtual pools: 3 with a GPU side, 1452 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 64 that had changes
+12-24 02:35:02.799 I/nxnative(22037): [dm] [vk] virtual pools: 3 with a GPU side, 2033 MiB of them mapped, 4.0 MiB of that bound to nothing (in no placed segment); look 128 that had changes
+12-24 02:35:03.909 W/nxnative(22037): [dm] [RED] vk: indirect draws: outside vertex shaders, the driver segment's base instance (c0 + 0x644) reads the record's, not the GPU's
+12-24 02:35:05.383 W/nxnative(22037): [dm] [RED] vk: storage buffer at 0x3f8000003f800000 is not in placed guest RAM: it is not bound
+12-24 02:35:10.609 I/nxnative(22037): [dm] [vk] fps: 37.7 game frames a second (26.6 ms), 37.7 presented
+12-24 02:35:25.814 I/nxnative(22037): [dm] [vk] fps: 43.7 game frames a second (22.9 ms), 43.7 presented
+12-24 02:35:40.970 I/nxnative(22037): [dm] [vk] fps: 43.8 game frames a second (22.9 ms), 43.8 presented
+12-24 02:35:54.425 I/nxnative(22037): [dm] [vk] virtual pools: 4 with a GPU side, 2544 MiB of them mapped, 1.3 MiB of that bound to nothing (in no placed segment); look 256 that had changes
+12-24 02:35:56.314 I/nxnative(22037): [dm] [vk] fps: 27.6 game frames a second (36.2 ms), 27.6 presented
+12-24 02:36:11.422 I/nxnative(22037): [dm] [vk] fps: 59.6 game frames a second (16.8 ms), 59.6 presented
+12-24 02:36:26.522 I/nxnative(22037): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 02:36:41.761 I/nxnative(22037): [dm] [vk] fps: 11.7 game frames a second (85.7 ms), 11.7 presented
+12-24 02:36:57.296 I/nxnative(22037): [dm] [vk] fps: 14.3 game frames a second (70.1 ms), 14.3 presented
+12-24 02:37:12.722 I/nxnative(22037): [dm] [vk] fps: 14.1 game frames a second (70.9 ms), 14.1 presented
+12-24 02:37:24.684 I/nxnative(22037): [dm] [vk] virtual pools: 5 with a GPU side, 3379 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 512 that had changes
+12-24 02:37:28.185 I/nxnative(22037): [dm] [vk] fps: 16.5 game frames a second (60.7 ms), 16.5 presented
+12-24 02:37:43.751 I/nxnative(22037): [dm] [vk] fps: 15.5 game frames a second (64.6 ms), 15.5 presented
+12-24 02:37:59.199 I/nxnative(22037): [dm] [vk] fps: 17.3 game frames a second (57.8 ms), 17.3 presented
+12-24 02:38:14.662 I/nxnative(22037): [dm] [vk] fps: 25.6 game frames a second (39.1 ms), 25.6 presented
+12-24 02:38:30.008 I/nxnative(22037): [dm] [vk] fps: 22.2 game frames a second (45.1 ms), 22.2 presented
+12-24 02:38:45.321 I/nxnative(22037): [dm] [vk] fps: 33.2 game frames a second (30.1 ms), 33.2 presented
+12-24 02:39:00.660 I/nxnative(22037): [dm] [vk] fps: 35.9 game frames a second (27.9 ms), 35.9 presented
+12-24 02:39:15.994 I/nxnative(22037): [dm] [vk] fps: 26.5 game frames a second (37.8 ms), 26.5 presented

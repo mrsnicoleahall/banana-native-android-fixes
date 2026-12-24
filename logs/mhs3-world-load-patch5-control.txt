@@ -1,0 +1,47 @@
+# The same build with DM_VK_CS_FAIR=0 (and DM_VK_CRUMBS=2, DM_VK_MESH_LOG=2). The creator's confirm is at 02:41:31.
+12-24 02:39:57.933 I/nxnative(24789): [nxlaunch] build Banana Native test · android@1c702fc+dirty · signer <masked>
+12-24 02:39:57.933 I/nxnative(24789): [nxlaunch] env DM_VK_CS_FAIR=<set>
+12-24 02:39:57.935 I/nxnative(24789): [nxlaunch] [readiness] 0400D1E0237CC000: PASS; Turnip Adreno (TM) 740, Vulkan 1.4.367; driver Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, version 0x6863063, custom driver Turnip_27.0.0-R2; RAM 14.9 GiB, Android SDK 33
+12-24 02:39:57.937 I/nxnative(24789): [nxlaunch] GPU driver: Turnip 27.0.0-R2 (Vulkan 1.4.367) (<app files>) (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+12-24 02:39:58.525 W/nxnative(24789): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetCommandMemorySize (x0=0x7a14233330 x1=0x401a4474ac x2=0x1e00000)
+12-24 02:39:58.525 W/nxnative(24789): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetControlMemorySize (x0=0x7a14233330 x1=0x401a4474b0 x2=0x1)
+12-24 02:39:58.525 W/nxnative(24789): [dm] [RED] NVN unimplemented function called: nvnQueueBuilderGetComputeMemorySize (x0=0x7a14233330 x1=0x401a4474b4 x2=0x1)
+12-24 02:39:58.560 W/nxnative(24789): [dm] [RED] NVN unimplemented function called: nvnCommandBufferSetFloatBlendClamp (x0=0x401930d850 x1=0x1 x2=0x20)
+12-24 02:39:58.756 W/nxnative(24789): [dm] [RED] NVN unimplemented function called: nvnWindowGetNumActiveTextures (x0=0x4019316210 x1=0x4a1ffefc78 x2=0xbe1cefd2)
+12-24 02:39:59.577 W/nxnative(24789): [dm] [RED] vk: compute shader b5f67feab2ff1c87: images and textures at bindings 0x1000 (uint) / 0 (int) not retyped for their integer textures: bindings 0x1000 are not image or texture variables; the base module, which reads them as floats
+12-24 02:39:59.894 I/nxnative(24789): [dm] [vk] virtual pools: 1 with a GPU side, 405 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 1 that had changes
+12-24 02:39:59.907 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 433 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 2 that had changes
+12-24 02:39:59.943 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:00.256 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 857 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 4 that had changes
+12-24 02:40:00.292 W/nxnative(24789): [dm] [RED] vk: ClearTexture with channel mask 0x7 is not on Vulkan yet: skipped
+12-24 02:40:00.630 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 1010 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 8 that had changes
+12-24 02:40:00.926 I/nxnative(24789): [dm] [vk] fps: 38.5 game frames a second (26.0 ms), 38.5 presented
+12-24 02:40:01.004 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.009 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.016 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.021 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.026 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.031 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.035 I/nxnative(24789): [dm] [vk] virtual pools: 2048 pages unbound before their segment's memory is freed
+12-24 02:40:01.345 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 925 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 16 that had changes
+12-24 02:40:03.196 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 1018 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 32 that had changes
+12-24 02:40:16.035 I/nxnative(24789): [dm] [vk] fps: 59.6 game frames a second (16.8 ms), 59.6 presented
+12-24 02:40:31.139 I/nxnative(24789): [dm] [vk] fps: 59.8 game frames a second (16.7 ms), 59.8 presented
+12-24 02:40:46.245 I/nxnative(24789): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 02:40:51.953 I/nxnative(24789): [dm] [vk] virtual pools: 2 with a GPU side, 1015 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 64 that had changes
+12-24 02:40:54.812 W/nxnative(24789): [dm] [RED] vk: indirect draws: outside vertex shaders, the driver segment's base instance (c0 + 0x644) reads the record's, not the GPU's
+12-24 02:40:55.070 I/nxnative(24789): [dm] [vk] virtual pools: 4 with a GPU side, 2487 MiB of them mapped, 0.0 MiB of that bound to nothing (in no placed segment); look 128 that had changes
+12-24 02:40:56.284 W/nxnative(24789): [dm] [RED] vk: storage buffer at 0x3f8000003f800000 is not in placed guest RAM: it is not bound
+12-24 02:41:01.373 I/nxnative(24789): [dm] [vk] fps: 36.6 game frames a second (27.3 ms), 36.6 presented
+12-24 02:41:16.546 I/nxnative(24789): [dm] [vk] fps: 42.9 game frames a second (23.3 ms), 42.9 presented
+12-24 02:41:31.678 I/nxnative(24789): [dm] [vk] fps: 42.7 game frames a second (23.4 ms), 42.7 presented
+12-24 02:41:48.224 W/nxnative(24789): [dm] [RED] vk: GPU hang: vkWaitSemaphores -4 (the device is lost); fence 79574 not reached in 0.0 s (the timeline at 79573, 79591 handed to the queue, 79606 reserved): nothing more is submitted, every fence reads as done
+12-24 02:41:48.224 W/nxnative(24789): [dm] [RED] vk: GPU hang: submission 79574 (frame 5264, queue serial 2): 0 draws, 0 clears / copies, 0 skipped, recorded in 0.61 ms, its latest commit handed to the queue 2.00 s before
+12-24 02:41:48.224 W/nxnative(24789): [dm] [RED] vk: a command buffer slot's fence was not reached in the hang time (-4)
+12-24 02:41:48.225 W/nxnative(24789): [dm] [RED] vk: fence 79592 done on the CPU while 18 earlier fences' effects are pending (done 79573, submitted 79591)
+12-24 02:41:48.225 W/nxnative(24789): [dm] [RED] vk: GPU hang: submission 79575 (frame 5264, queue serial 2): 0 draws, 0 clears / copies, 0 skipped, recorded in 0.01 ms, its latest commit handed to the queue 2.00 s before
+12-24 02:41:48.225 W/nxnative(24789): [dm] [RED] vk: GPU hang: submissions from now on run their effects without the GPU
+12-24 02:41:48.225 W/nxnative(24789): [dm] [RED] vk: GPU hang: submission 79576 (frame 5264, queue serial 2): 0 draws, 0 clears / copies, 0 skipped, recorded in 0.04 ms, its latest commit handed to the queue 2.00 s before
+12-24 02:41:48.227 W/nxnative(24789): [dm] [RED] vk: a GPU wait parked queue 1 for 1982 ms: its producer did not come (event 0x49bbc0089c: wants == 1, holds 0; fence 79606): released (1 so far)
+12-24 02:41:48.232 W/nxnative(24789): [dm] [RED] vk: GPU hang: the submission being recorded (frame 5265) had handed 0 parts to the queue, 0 of them seen finished
+12-24 02:41:48.232 W/nxnative(24789): [dm] [RED] vk: GPU hang: the last 512 events of the GPU-wait trace (DM_VK_QS_TRACE), oldest first; times are before this line

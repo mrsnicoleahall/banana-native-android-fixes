@@ -15,6 +15,7 @@ Base: the `android` branch at commit `1c702fc` (23 December 2026).
 | 2 | [`0002-nvn2-push-blocks-android.patch`](patches/0002-nvn2-push-blocks-android.patch) | NVN2 push constant blocks are only half-carried on Android. Monster Hunter Stories 3: 28,375 of 45,863 shaders do not convert | Yes |
 | 3 | [`0003-pushed-address-plus-own-constant.patch`](patches/0003-pushed-address-plus-own-constant.patch) | A storage buffer at "pushed address + own constant" is never bound on Android. Monster Hunter Stories 3: New Game hangs the GPU | Yes |
 | 4 | [`0004-mhs3-character-creator.patch`](patches/0004-mhs3-character-creator.patch) | Seven changes in one patch. Monster Hunter Stories 3: the character creator draws its characters, with faces and hair, a clean picture and 45 fps (sparse virtual pools on the GPU, NVN2 early fragment tests, 64-bit image max / min, mesh read-back and primitive ID, the GSR2 stand-in's exposure, two slow shaders on Turnip) | Yes |
+| 5 | [`0005-compute-workgroup-fair-scheduling.patch`](patches/0005-compute-workgroup-fair-scheduling.patch) | Compute workgroups that wait on each other are not scheduled fairly on Turnip. Monster Hunter Stories 3: the GPU hangs when the world loads | Yes |
 
 ## 1. Compute shaders lose their image handles on Android
 
@@ -419,7 +420,7 @@ the scene uses plus the on-device shader layer:
 - Starting the game 39 times on the final build: 24 plain starts, none crashed; 15 starts with two `DM_PROBE`
   breakpoints, 3 crashed about 3.5 s in. See "Still open".
 - Going on from the creator ("Begin the adventure with this appearance?"), twice, the second time with the whole
-  shader library: the GPU hangs 16 to 22 s later. See "Still open".
+  shader library: the GPU hangs 16 to 22 s later. That is patch 5.
 
 ![Edit Ranger with the whole patch](images/mhs3-edit-ranger.png)
 
@@ -428,7 +429,7 @@ undefined-behaviour sanitizer only (the address sanitizer does not start on this
 
 ### What was not checked
 
-- Anything past the character creator: the game does not get there (see "Still open").
+- Anything past the character creator: with patch 4 alone the game does not get there (that is patch 5).
 - 4.3 on the device beyond "nothing breaks": in this scene the mesh draws it is for ask for 0 workgroups.
 - 4.4 with a pool above `maxBufferSize` (the overlapping-window path is covered by the host test only), on a device
   without sparse buffers (only the off switch was run), and on any driver but Turnip. Buffer textures and transform
@@ -454,20 +455,137 @@ headers. It does include two generated C headers of SPIR-V words (`gsr2/vka_gsr2
 to time. 4.3, 4.4, 4.6 and 4.7 are changes to the Android host (4.7 also to the game's profile and `game.py`). If a
 split into one patch per change would help, say so and I will make it.
 
+## 5. Monster Hunter Stories 3: the world loads (compute workgroups that wait on each other)
+
+### Symptom
+
+After "Begin the adventure with this appearance?" the game saves, starts a movie, and the first frame of the next
+scene loses the device (`vkWaitSemaphores -4`), 16 to 22 s after the confirm. Every time, the last breadcrumb the GPU
+passed is before a dispatch of compute program `7ee317abf6c8a876`: 128 workgroups of 32 invocations.
+
+What narrowed it down, each a run on the device:
+
+- Only that program limited to one workgroup: the hang moves to the next program of the same family
+  (`3b26cbdba5da8a29`, in a later run `8be5bfe67e4231ed`).
+- Every such dispatch limited to N workgroups: 1 to 12 end and the 3D scene shows, 14 sometimes, 16 never, even
+  with only 28 items of work in the queue.
+- GPU time of one dispatch, medians of 12 and 14 dispatches: 4.5 ms limited to one workgroup, 0.8 ms at eight. So
+  the workgroups do share the work.
+- Not the cause: missing shaders (the whole library hangs the same way); the sparse pools of patch 4 (a fifth pool
+  gets its GPU side in the frame that hangs and four already had one in the creator, which corrects the "2 pools
+  become 4" I wrote here before); the subgroup barriers (taken out, it hangs sooner); waves of 128 lanes instead of
+  64 (pinned, the same hang). Qualcomm's own driver (V@0676) is no way round it: it runs the game's subgroup shaders
+  one lane at a time, 1.6 fps.
+
+### Cause
+
+These culling passes share their work between workgroups. Each workgroup takes items from a queue in a buffer by
+atomic adds and pushes new items, and a workgroup with nothing to do polls the queue's counters in a loop (an atomic
+Or with 0, which is a read) until no work is left and no worker is busy. That is only correct where every workgroup
+that has started keeps running. The Adreno's default compute scheduling does not promise it: the waves that hold the
+work stop being scheduled, and the polling ones spin for ever.
+
+The hardware has a round-robin compute mode for exactly this (`SP_CS_CNTL_0.COMPUTERRMODEEN`). Turnip turns it on
+for a pipeline whose shader has `shader_info.occupancy_bounded_workgroup_fairness`, and keeps at most 8 waves
+resident on the GPUs whose errata needs that (the Adreno 740 is one). Mesa sets the flag from the mark dxil-spirv
+puts on such shaders for vkd3d-proton: `OpExtInst` 15 of the instruction set `NonSemantic.dxil-spirv.quirks`. I read
+this in Mesa's source (`shader_info.h`, `spirv_to_nir.c`, `ir3.c`, `tu_shader.cc`, `freedreno_dev_info.h`) and
+checked that the driver in the app has the set's name in it.
+
+Two runs settled it before any code was written:
+
+- `TU_DEBUG=computeroundrobin` (the mode for every compute shader): the driver quits the process 3.5 s after
+  the game's first frame with "Compute shader ((null)) requires forward progress but uses more than 8 waves".
+  The game has 118 compute programs with more than 512 invocations a workgroup, 93 of them with a workgroup
+  barrier, and Turnip refuses such a shader in this mode.
+- The same with `FD_DEV_FEATURES=...:round_robin_errata=0`: the world loads for the first time, with all 128
+  workgroups.
+
+Neither is the fix: the first cannot run this game and the second switches off an errata workaround for the whole
+process.
+
+### Fix
+
+General, in the Android host, and only for the shaders that need it. At module creation (`cs_fair` in
+`vka_shader.c`, called from `prep_words`) a compute shader that reads shared memory atomically inside a loop gets
+the mark:
+
+- `vka_spv_cs_polls` (`vka_spvpatch.c`) finds it: `OpAtomicLoad`, or an atomic Or / Xor / IAdd / ISub of constant 0
+  or And of all ones, between a loop's `OpLoopMerge` and its merge block, or ahead of the `OpLoopMerge` in a loop of
+  one block.
+- `vka_spv_cs_fair` adds the import, `SPV_KHR_non_semantic_info` below SPIR-V 1.6, and the instruction ahead of the
+  functions. Nothing else in the module changes.
+- `DM_VK_CS_FAIR`: 1 on Turnip, 0 elsewhere (a driver that does not know the set ignores it, but I only ran Turnip).
+- A workgroup above 512 invocations is left unmarked with a red line (`vka_cs_fair_on`, `vka_auto.h`), because
+  above 8 waves a workgroup Turnip quits the process instead.
+
+Only those modules change, so the pipeline cache keeps every other pipeline and no shader library is rebuilt.
+
+### What was checked
+
+- `dm/host/tests/t_android_spv_cs_fair.c` (new), written first and seen failing: loops of several blocks and of one
+  with each read form are found; a loop that only writes, a read ahead of or after such a loop, and a pixel shader
+  are not; the marked module passes `spirv-val` at SPIR-V 1.3 and 1.6, has one extension, one import and one mark,
+  everything else as it was, and a second run leaves it alone.
+- The same two functions over the game's own library on the Mac: 42 modules of 21 compute shaders out of 9,858
+  compute modules, none above 512 invocations, all 42 valid after the mark. Persona 3 Reload's prebuilt library: none.
+- On the device (AYN Thor Max, Adreno 740, Turnip 27.0.0-R2, the whole shader library, no `TU_DEBUG` and no
+  `FD_DEV_FEATURES` of mine):
+  - The world load, three runs of three: one on a build that still had my diagnostics compiled in, two on the patch
+    as published, the last of them with no environment switches at all. Each log has the "marked for fair
+    scheduling" lines and no GPU hang line, there is no "isn't responding" box, the movie plays at 59.6 fps and the
+    opening after it draws right. I stopped each run about three minutes after the confirm and deleted its save.
+  - Frame rate in the opening, 15 s averages: 12 to 21 fps for the first minute and a half, 22 to 36 after. In one
+    sample there the GPU was busy 43 ms a frame, 26 ms of it in render passes and 14 ms in compute dispatches.
+  - `7ee317abf6c8a876` at its full 128 workgroups: 0.44 ms a dispatch.
+  - Control, the same build with `DM_VK_CS_FAIR=0`: no mark lines, and the GPU hangs 17 s after the confirm
+    (`vkWaitSemaphores -4`), as before the patch.
+  - Persona 3 Reload on the same build: it starts and reaches its first prompt at 59.6 fps, with no mark line in
+    the log. I did not load a save this time.
+  - Extracts of the last run's log and of the control's are in [`logs/`](logs/): `mhs3-world-load-patch5.txt` and
+    `mhs3-world-load-patch5-control.txt`.
+- `test_env_switches`, `test_advanced_settings`, `test_android_advanced`, `test_docs` and the three neighbouring
+  host tests pass. The host C tests ran without the address sanitizer, as before.
+
+A picture of the opening on the device: [`images/mhs3-opening-patch5.png`](images/mhs3-opening-patch5.png). It is
+linked and not shown here because it is from the game's opening scene.
+
+### What was not checked
+
+- Play beyond the opening. I stopped each run there and deleted its save.
+- A long session in the round-robin mode, and what at most 8 resident waves cost in frame time.
+- Any GPU but the Adreno 740, Qualcomm's driver (the mark is off there), and another game with such shaders.
+- A shader of this kind with a workgroup above 512 invocations: it stays unmarked and would still hang.
+
+### Applying it
+
+```bash
+git apply patches/0005-compute-workgroup-fair-scheduling.patch
+```
+
+It needs patches 1 to 4 first. It is host code, a test and docs only: rebuild the app, nothing else. No translator,
+chain or shader library changes.
+
+### For the maintainers
+
+The whole change is in `dm/gfx/vk_android` plus its test and the docs rows (`env_switches.tsv`,
+`advanced_settings.tsv`, a section in `docs/reference/shaders.md`, the regenerated `symptoms.md`, the game's note).
+If you would rather have the translator put the mark in at build time, the rule is in `vka_spv_cs_polls`.
+
+Two things I noticed on the way and did not change. A game profile cannot ask for this through `turnip_env`:
+`TU_DEBUG=computeroundrobin` runs into the refusal above. And from reading `vka_driver.c` (not run): `driver_open`
+calls `ubwc_hint()` before `turnip_env()`, so on an Adreno 740 a profile's `FD_DEV_FEATURES` word is dropped,
+because the hint has already set that variable.
+
 ## Still open on Monster Hunter Stories 3
 
-Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 4 the character creator draws
-right at about 45 fps. The game does not get into the world yet.
+Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 5 the character creator draws
+right at about 45 fps, the world loads and the opening plays. I have not played past the opening.
 
-- **Past the character creator the GPU hangs.** After "Begin the adventure with this appearance?" the game saves,
-  starts a movie, and the first frame of the next scene loses the device (`vkWaitSemaphores -4`), 16 and 22 s after
-  the confirm in two runs. Both times the last breadcrumb the GPU passed is before a dispatch of compute program
-  `7ee317abf6c8a876`, the program of patch 3, in a submission of 169 draws. The first run used a library of the
-  7,370 shaders the earlier scenes use, and 32 shaders were reported missing; the second used the whole library
-  (45,858 of 45,863 shaders), nothing was missing, and it hung the same way. So missing shaders are not the cause.
-  What the two runs share: one to two seconds before the hang the game makes two more sparse virtual pools (the
-  log goes from 2 pools with a GPU side to 4, 2.6 GiB mapped). I have not yet looked at what the program reads in
-  that frame, or run the scene with the pools' GPU side off (`DM_VK_VPOOL_GPU=0`); those are the next two tests.
+- **The opening is slow.** 12 to 21 fps for its first minute and a half, 22 to 36 after, with the GPU busy about
+  43 ms a frame in the one sample I took (26 ms render passes, 14 ms compute dispatches). I have not profiled it
+  further, and I do not know how much of the first stretch is pipelines being built for the first time. Nothing
+  after the opening has been run.
 - **A crash at start-up, in some starts.** `CRASH sig=11 addr=0x88 pc=main+0xe8f980`, about 3.5 s after the game
   starts. Seen in 2 of 20 starts of an earlier build of patch 4, in 0 of 24 plain starts of the final build, and in
   3 of 15 starts of the final build with `DM_PROBE=main:e8f808,main:5c03a78`. It is a race in the game's own
@@ -480,12 +598,14 @@ right at about 45 fps. The game does not get into the world yet.
   other) and the host's parallel threads do not; `docs/reference/threads.md` ("Same-core wake handoffs") covers that
   for a higher-priority peer, not for equal priorities. That is a guess from 15 starts, not a finding, and there is
   no fix. The crash was not seen with the virtual pools' GPU side off (0 of 7 starts), which may only be timing.
+  Not seen in the 4 starts of the patch 5 builds either, which says little.
 - The character creator runs at 45 fps where it ran at 60 with no characters drawn. Not profiled again on the final
   build.
 - 5 shaders do not translate: 3 mesh programs (stage memory mode `0xb800`) and 2 pixel shaders (Ampere `cbc`).
-- Seen once each in the character creator's log and not looked into: a storage buffer bound at an address that is
-  not guest memory (`0x3f8000003f800000`, two floats where an address should be; pixel shader `10bfddef4f9dbcc3`),
-  a compute shader that is not retyped (`b5f67feab2ff1c87`), and `ClearTexture with channel mask 0x7`, skipped.
+- Seen in the logs and not looked into: a storage buffer bound at an address that is not guest memory
+  (`0x3f8000003f800000`, two floats where an address should be; pixel shader `10bfddef4f9dbcc3`), a compute shader
+  that is not retyped (`b5f67feab2ff1c87`), `ClearTexture with channel mask 0x7`, skipped, and "indirect draws: outside
+  vertex shaders, the driver segment's base instance (c0 + 0x644) reads the record's, not the GPU's".
 - Unimplemented NVN calls seen in the log: `nvnCommandBufferSetProvokingVertexMode`,
   `nvnWindowGetNumActiveTextures`, `nvnQueueBuilderGet{Control,Compute,Command}MemorySize`,
   `nvnCommandBufferSetFloatBlendClamp`.

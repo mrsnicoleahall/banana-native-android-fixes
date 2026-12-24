@@ -1,0 +1,392 @@
+diff --git a/dm/gfx/vk_android/vka_spvpatch.c b/dm/gfx/vk_android/vka_spvpatch.c
+index 7733aa4..4ececb8 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.c
++++ b/dm/gfx/vk_android/vka_spvpatch.c
+@@ -2654,3 +2654,70 @@ uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw) {
+ fail:
+     free(id); free(out.w); return NULL;
+ }
++
++// ---- Compute shaders that wait on other workgroups ----
++// Monster Hunter Stories 3's culling passes share their work between workgroups: each takes items from a queue in a buffer by atomic adds, and a workgroup with nothing to
++// do polls the queue's counters (an atomic Or with 0: a read) in a loop until every other workgroup is done. Such a shader is only correct where each workgroup that has
++// started keeps running; the Adreno 740 does not promise that by default, and at 128 workgroups the dispatch never ends (the GPU hangs when the world loads). Mesa has the
++// promise per shader (shader_info.occupancy_bounded_workgroup_fairness: Turnip then runs that pipeline in the hardware's round-robin compute mode, with at most 8 waves
++// resident where the errata needs it), asked for by the mark dxil-spirv puts on such shaders: OpExtInst 15 of the set "NonSemantic.dxil-spirv.quirks".
++//
++// vka_spv_cs_polls: a loop's blocks sit between its header's OpLoopMerge and the label of its merge block (the library's modules are structured, their blocks in order); a
++// header's own instructions ahead of the OpLoopMerge count too (a loop of one block).
++enum { CfOpExtension = 10, CfOpCapability = 17, CfOpTypeVoid = 19, CfOpConstant = 43, CfOpConstantNull = 46, CfOpFunctionEnd = 56, CfOpAtomicLoad = 227, CfOpAtomicIAdd = 234,
++       CfOpAtomicISub = 235, CfOpAtomicAnd = 240, CfOpAtomicOr = 241, CfExecGLCompute = 5, CfQuirkConcurrentWorkgroup = 15 };
++int vka_spv_cs_polls(const uint32_t *w, size_t nw) {
++    if (!w || nw < 6 || w[0] != 0x07230203 || !w[3] || w[3] > 1u << 24) return 0;
++    uint32_t bound = w[3];
++    uint8_t *st = calloc(bound, 1);   // per id: 1 = a constant 0, 2 = a 32-bit constant of all ones, 4 = the merge block of a loop that is open
++    if (!st) return 0;
++    int compute = 0, open = 0, blk = 0, found = 0;   // blk: the block so far has an atomic read
++    for (size_t i = 5; i < nw && !found; ) {
++        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
++        if (!len || i + len > nw) break;
++        const uint32_t *in = w + i;
++        if (op == OpEntryPoint && len >= 3 && in[1] == CfExecGLCompute) compute = 1;
++        else if (op == CfOpConstant && len == 4 && in[2] < bound) st[in[2]] |= in[3] == 0 ? 1 : in[3] == 0xffffffffu ? 2 : 0;
++        else if (op == CfOpConstantNull && len == 3 && in[2] < bound) st[in[2]] |= 1;
++        else if (op == OpLabel && len == 2) { blk = 0; if (in[1] < bound && st[in[1]] & 4) { st[in[1]] &= ~4; open--; } }
++        else if (op == OpLoopMerge && len >= 4) { if (blk) found = 1; if (in[1] < bound && !(st[in[1]] & 4)) { st[in[1]] |= 4; open++; } }
++        else if (op == CfOpFunctionEnd) { if (open) for (uint32_t k = 0; k < bound; k++) st[k] &= ~4; open = blk = 0; }
++        else if ((op == CfOpAtomicLoad && len >= 6) ||
++                 ((op == CfOpAtomicIAdd || op == CfOpAtomicISub || op == CfOpAtomicOr || op == OpAtomicXor) && len >= 7 && in[6] < bound && st[in[6]] & 1) ||
++                 (op == CfOpAtomicAnd && len >= 7 && in[6] < bound && st[in[6]] & 2)) { blk = 1; if (open) found = 1; }
++        i += len;
++    }
++    free(st);
++    return compute && found;
++}
++uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw) {
++    static const char ext[28] = "SPV_KHR_non_semantic_info", set[32] = "NonSemantic.dxil-spirv.quirks";   // 7 and 8 words with their NULs
++    *out_nw = 0;
++    if (!w || nw < 6 || w[0] != 0x07230203 || w[3] > 0xffffffffu - 2) return NULL;
++    size_t ext_at = 0, imp_at = 0, fn_at = 0; uint32_t tvoid = 0, last = 0; int has_ext = 0;
++    for (size_t i = 5; i < nw; ) {
++        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
++        if (!len || i + len > nw) return NULL;
++        if (op == CfOpExtension && len == 8 && !memcmp(w + i + 1, ext, sizeof ext)) has_ext = 1;
++        if (op == OpExtInstImport && len == 10 && !memcmp(w + i + 2, set, sizeof set)) return NULL;   // marked already
++        if (!ext_at && op != CfOpCapability && op != CfOpExtension) ext_at = i;                        // after the capabilities and extensions
++        if (!imp_at && op != CfOpCapability && op != CfOpExtension && op != OpExtInstImport) imp_at = i;   // after the imports: the memory model
++        if (op == CfOpTypeVoid && len == 2 && !fn_at) tvoid = w[i + 1];
++        if (op == OpFunction && !fn_at) fn_at = i;
++        last = op; i += len;
++    }
++    if (!ext_at || !imp_at || !fn_at || !tvoid || last != CfOpFunctionEnd) return NULL;
++    int add_ext = !has_ext && w[1] < 0x00010600;   // SPIR-V 1.6 has non-semantic sets in core
++    size_t on = nw + (add_ext ? 8 : 0) + 10 + 5, k = ext_at;
++    uint32_t *o = malloc(on * 4); if (!o) return NULL;
++    uint32_t set_id = w[3], mark_id = w[3] + 1;
++    memcpy(o, w, ext_at * 4); o[3] = w[3] + 2;
++    if (add_ext) { o[k++] = 8u << 16 | CfOpExtension; memcpy(o + k, ext, sizeof ext); k += 7; }
++    memcpy(o + k, w + ext_at, (imp_at - ext_at) * 4); k += imp_at - ext_at;
++    o[k++] = 10u << 16 | OpExtInstImport; o[k++] = set_id; memcpy(o + k, set, sizeof set); k += 8;
++    memcpy(o + k, w + imp_at, (fn_at - imp_at) * 4); k += fn_at - imp_at;
++    o[k++] = 5u << 16 | OpExtInst; o[k++] = tvoid; o[k++] = mark_id; o[k++] = set_id; o[k++] = CfQuirkConcurrentWorkgroup;   // a non-semantic instruction of type void, ahead of the functions
++    memcpy(o + k, w + fn_at, (nw - fn_at) * 4);
++    *out_nw = on;
++    return o;
++}
+diff --git a/dm/gfx/vk_android/vka_spvpatch.h b/dm/gfx/vk_android/vka_spvpatch.h
+index eb3b199..ebb04cd 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.h
++++ b/dm/gfx/vk_android/vka_spvpatch.h
+@@ -98,3 +98,10 @@ uint32_t vka_half_bcast_size(const vka_half_bcast_in *in, const char **why);
+ uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
+ // Keep retired lanes at workgroup barriers in a straight-line compute reduction.
+ uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);
++// A compute shader that waits on other workgroups: 1 when it reads shared memory atomically inside a loop (OpAtomicLoad, or an atomic Or / Xor / IAdd / ISub of constant 0
++// or And of all ones: a write that changes nothing, used as a read), 0 for any other module
++int vka_spv_cs_polls(const uint32_t *w, size_t nw);
++// The module marked as needing every started workgroup to keep running (OpExtInst 15 of the set "NonSemantic.dxil-spirv.quirks", as dxil-spirv marks such shaders: Mesa's
++// occupancy_bounded_workgroup_fairness), SPV_KHR_non_semantic_info declared below SPIR-V 1.6. NULL (and *out_nw 0) for a module that already imports the set or is not one
++// this reads
++uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw);
+diff --git a/dm/gfx/vk_android/vka_auto.h b/dm/gfx/vk_android/vka_auto.h
+index 5ffb273..71a4ef3 100644
+--- a/dm/gfx/vk_android/vka_auto.h
++++ b/dm/gfx/vk_android/vka_auto.h
+@@ -64,6 +64,11 @@ static inline int vka_one_lane_row(int mode, int driver_id, int i, int nq, int n
+     return mode > 0 || driver_id == (i < nq ? VKA_DRV_QCOM : VKA_DRV_TURNIP);
+ }
+ 
++// Whether a compute shader that waits on other workgroups (vka_spv_cs_polls) gets the mark for fair scheduling between workgroups (vka_spv_cs_fair: vka_shader.c cs_fair).
++// sw = DM_VK_CS_FAIR as read (on by default with Turnip); invocations = the workgroup's size: above 512 never, since Turnip quits the process on a shader with a workgroup
++// barrier that asks for the mode with more than 8 waves a workgroup (512 invocations at 64 lanes)
++static inline int vka_cs_fair_on(int sw, uint32_t invocations) { return sw && invocations <= 512; }
++
+ // The log line for one rule (no prefix, no newline); name is the driver's name as reported, printed only
+ static inline void vka_auto_line(char *b, size_t n, const vka_auto_rule *r, int driver_id, const char *name) {
+     snprintf(b, n, "[auto] %s=%s because driver_id=%d (%s)%s%s", r->key, r->val, driver_id, name && *name ? name : "?", r->why ? ", " : "", r->why ? r->why : "");
+diff --git a/dm/gfx/vk_android/vka_shader.c b/dm/gfx/vk_android/vka_shader.c
+index 4f003a8..1161c5e 100644
+--- a/dm/gfx/vk_android/vka_shader.c
++++ b/dm/gfx/vk_android/vka_shader.c
+@@ -536,8 +536,24 @@ static int primid_loc(const dmsh_vk_entry *e) {
+     for (primid_sh *p = atomic_load(&g_primid); p; p = p->next) if (&p->e == e) return p->loc;
+     return -1;
+ }
++// A compute shader that waits on other workgroups (it reads shared memory atomically in a loop: vka_spv_cs_polls) is marked as needing every started workgroup to keep
++// running (vka_spv_cs_fair), and Turnip then runs its pipelines in the Adreno's round-robin compute mode. Monster Hunter Stories 3's culling passes are such shaders (128
++// workgroups share a work queue, and one with nothing to do polls until all are done; 7ee317abf6c8a876 the first): unmarked they never end on the Adreno 740 once about 14
++// workgroups hold work, and the GPU hangs as the world loads. DM_VK_CS_FAIR (restart): 1 on Turnip, 0 elsewhere; 0 / 1 to choose. A workgroup above 512 invocations is
++// left unmarked with a red line (vka_auto.h vka_cs_fair_on). Logged for the first few shaders
++static void cs_fair(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
++    if (e->stage != DMSH_VK_STAGE_CS) return;
++    int sw = VKA_ENV("DM_VK_CS_FAIR", V.driver_id == VK_DRIVER_ID_MESA_TURNIP);
++    if (!sw || !vka_spv_cs_polls(*w, *nb / 4)) return;
++    uint32_t inv = (uint32_t)e->local[0] * e->local[1] * e->local[2];
++    if (!vka_cs_fair_on(sw, inv)) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("compute shader %016llx waits on other workgroups and its workgroup is %u invocations: not marked for fair scheduling (above 512 the driver refuses it); its dispatches may never end", (unsigned long long)key, inv); return; }
++    size_t on = 0; uint32_t *o = vka_spv_cs_fair(*w, *nb / 4, &on);
++    if (!o) return;
++    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("compute shader %016llx: waits on other workgroups (atomic reads in a loop): marked for fair scheduling between workgroups (DM_VK_CS_FAIR)", (unsigned long long)key);
++    free(*w); *w = o; *nb = on * 4;
++}
+ // The library's words for a module, made ready for this device: subgroups of one lane where the stage has none (single_lane), quad shuffles of a pixel shader (quad_shuffle),
+-// a geometry shader's empty runs filled (gs_fill)
++// a geometry shader's empty runs filled (gs_fill), a compute shader that waits on other workgroups marked for fair scheduling (cs_fair)
+ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_t *nb) {
+     { int pl = primid_loc(e); if (pl >= 0) key ^= VKA_MEMU_KEY_FS ^ (uint64_t)pl; }   // a primitive ID pixel shader: the profile's lists and the switches name its library key
+     if (e->stage == DMSH_VK_STAGE_FS) {   // a pixel shader's arithmetic into FragDepth keeps its rounding (vka_spv_precise_depth); done here, so libraries already on the phone get it too
+@@ -547,6 +563,7 @@ static void prep_words(const dmsh_vk_entry *e, uint64_t key, uint32_t **w, size_
+     }
+     if (e->flags & DMSH_VK_F_SUBGROUP) { single_lane(key, e->stage, w, nb); quad_shuffle(key, e->stage, w, nb); }
+     gs_fill(key, e->stage, w, nb);
++    cs_fair(e, key, w, nb);
+     vka_tf_prep(key, w, nb);   // a transform feedback capture variant's words get their capture (vka_tf.c; a key of no variant, every library key among them: untouched)
+ }
+ // A library module's words. With the mesh draws drawn through compute (V.memu, vka_memu.c), a pixel shader of per-primitive inputs is only ever drawn behind the generated
+diff --git a/dm/host/tests/t_android_spv_cs_fair.c b/dm/host/tests/t_android_spv_cs_fair.c
+new file mode 100644
+index 0000000..74a9e64
+--- /dev/null
++++ b/dm/host/tests/t_android_spv_cs_fair.c
+@@ -0,0 +1,157 @@
++// Compute shaders that wait on other workgroups (vka_spvpatch.c): vka_spv_cs_polls finds an atomic read of shared memory inside a loop (OpAtomicLoad, or an atomic
++// Or / Xor / IAdd / ISub of constant 0, or And of all ones: a write that changes nothing, used as a read), in a loop of several blocks or of one, and not a read ahead
++// of the loop or after it, a loop that only writes, or another stage. vka_spv_cs_fair marks such a module the way dxil-spirv does (OpExtInst 15 of the set
++// "NonSemantic.dxil-spirv.quirks": Mesa's occupancy_bounded_workgroup_fairness), with the extension declared once below SPIR-V 1.6, everything else as it was, and a
++// second run changes nothing. vka_cs_fair_on (vka_auto.h) is the rule for which workgroup sizes get the mark. Optional spirv-val validation; no game data.
++#include "../../gfx/vk_android/vka_spvpatch.h"
++#include "../../gfx/vk_android/vka_auto.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fails, have_val;
++#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
++#define ADD(...) do { const uint32_t a_[] = {__VA_ARGS__}; memcpy(w + n, a_, sizeof a_); n += sizeof a_ / sizeof *a_; } while (0)
++#define OP(op, len) ((uint32_t)(len) << 16 | (op))
++enum { V13 = 0x00010300, V16 = 0x00010600, BOUND = 100 };
++// What the loop's body does to the buffer word (one of the first six), and the module's shape
++enum { LOAD = 1, OR0 = 2, OR1 = 4, AND_ALL = 8, IADD0 = 16, XOR0 = 32, AHEAD = 64, AFTER = 128, SINGLE = 256, FRAG = 512, HAS_EXT = 1024 };
++enum { T_VOID = 1, T_FN, T_UINT, T_BOOL, T_S, P_S, P_U, C0, C1, C_ALL, BUF = 20, MAIN = 30, ENTRY, HDR = 40, BODY, CONT, MERGE, V = 60 };
++
++static const char ext_name[28] = "SPV_KHR_non_semantic_info";        // 25 characters and the NUL: 7 words
++static const char set_name[32] = "NonSemantic.dxil-spirv.quirks";    // 29 characters and the NUL: 8 words
++
++// One access to the buffer's word as `what` does it, results from id r (r the pointer, r + 1 the value)
++static size_t touch(uint32_t *w, size_t n, uint32_t r, unsigned what) {
++    ADD(OP(65, 5), P_U, r, BUF, C0);                                                      // OpAccessChain
++    if (what & LOAD) ADD(OP(227, 6), T_UINT, r + 1, r, C1, C0);                           // OpAtomicLoad, scope Device, semantics None
++    else if (what & OR0) ADD(OP(241, 7), T_UINT, r + 1, r, C1, C0, C0);                   // OpAtomicOr with 0
++    else if (what & OR1) ADD(OP(241, 7), T_UINT, r + 1, r, C1, C0, C1);                   // OpAtomicOr with 1: a write
++    else if (what & AND_ALL) ADD(OP(240, 7), T_UINT, r + 1, r, C1, C0, C_ALL);            // OpAtomicAnd with all ones
++    else if (what & IADD0) ADD(OP(234, 7), T_UINT, r + 1, r, C1, C0, C0);                 // OpAtomicIAdd of 0
++    else ADD(OP(242, 7), T_UINT, r + 1, r, C1, C0, C0);                                   // OpAtomicXor with 0
++    return n;
++}
++// A shader with one loop that ends when the buffer's word reads 0
++static size_t module(uint32_t *w, uint32_t ver, unsigned f) {
++    size_t n = 0;
++    ADD(0x07230203, ver, 0, BOUND, 0);
++    ADD(OP(17, 2), 1);                                                                    // Shader
++    if (f & HAS_EXT) { ADD(OP(10, 8)); memcpy(w + n, ext_name, sizeof ext_name); n += 7; }
++    ADD(OP(14, 3), 0, 1);                                                                 // Logical GLSL450
++    int iface = ver >= 0x00010400;                                                        // SPIR-V 1.4 on: the interface lists the buffer
++    if (iface) ADD(OP(15, 6), f & FRAG ? 4 : 5, MAIN, 0x6e69616d, 0, BUF); else ADD(OP(15, 5), f & FRAG ? 4 : 5, MAIN, 0x6e69616d, 0);   // Fragment or GLCompute "main"
++    if (f & FRAG) ADD(OP(16, 3), MAIN, 7); else ADD(OP(16, 6), MAIN, 17, 32, 1, 1);       // OriginUpperLeft, or LocalSize 32 1 1
++    ADD(OP(71, 3), T_S, 2); ADD(OP(72, 5), T_S, 0, 35, 0);                                // Block, member 0 at offset 0
++    ADD(OP(71, 4), BUF, 34, 0); ADD(OP(71, 4), BUF, 33, 0);                               // DescriptorSet 0, Binding 0
++    ADD(OP(19, 2), T_VOID); ADD(OP(33, 3), T_FN, T_VOID);
++    ADD(OP(21, 4), T_UINT, 32, 0); ADD(OP(20, 2), T_BOOL);
++    ADD(OP(30, 3), T_S, T_UINT); ADD(OP(32, 4), P_S, 12, T_S); ADD(OP(32, 4), P_U, 12, T_UINT);   // StorageBuffer pointers
++    ADD(OP(43, 4), T_UINT, C0, 0); ADD(OP(43, 4), T_UINT, C1, 1); ADD(OP(43, 4), T_UINT, C_ALL, 0xffffffff);
++    ADD(OP(59, 4), P_S, BUF, 12);
++    ADD(OP(54, 5), T_VOID, MAIN, 0, T_FN);
++    ADD(OP(248, 2), ENTRY);
++    if (f & AHEAD) n = touch(w, n, V + 10, LOAD);                                         // a read ahead of the loop
++    ADD(OP(249, 2), HDR);
++    ADD(OP(248, 2), HDR);
++    if (f & SINGLE) {                                                                     // a loop of one block: the header is the body and the continue target
++        n = touch(w, n, V, f);
++        ADD(OP(171, 5), T_BOOL, V + 2, V + 1, C0);                                        // OpINotEqual
++        ADD(OP(246, 4), MERGE, HDR, 0); ADD(OP(250, 4), V + 2, HDR, MERGE);
++    } else {
++        ADD(OP(246, 4), MERGE, CONT, 0); ADD(OP(249, 2), BODY);
++        ADD(OP(248, 2), BODY);
++        n = touch(w, n, V, f);
++        ADD(OP(171, 5), T_BOOL, V + 2, V + 1, C0);
++        ADD(OP(250, 4), V + 2, CONT, MERGE);
++        ADD(OP(248, 2), CONT); ADD(OP(249, 2), HDR);
++    }
++    ADD(OP(248, 2), MERGE);
++    if (f & AFTER) n = touch(w, n, V + 20, LOAD);                                         // a read after the loop
++    ADD(OP(253, 1)); ADD(OP(56, 1));
++    return n;
++}
++static void validate(const uint32_t *w, size_t n) {
++    if (!have_val) return;
++    char path[128], cmd[256];
++    snprintf(path, sizeof path, "/tmp/t_spv_cs_fair_%d.spv", (int)getpid());
++    FILE *f = fopen(path, "wb"); CHECK(f != NULL, "create validator input"); if (!f) return;
++    CHECK(fwrite(w, 4, n, f) == n, "write validator input"); fclose(f);
++    snprintf(cmd, sizeof cmd, "spirv-val --target-env %s %s", w[1] >= V16 ? "vulkan1.3" : "vulkan1.1", path);
++    CHECK(system(cmd) == 0, "spirv-val"); remove(path);
++}
++
++static void polls(const char *what, unsigned f, int want) {
++    uint32_t w[256]; size_t n = module(w, V13, f);
++    validate(w, n);
++    CHECK(vka_spv_cs_polls(w, n) == want, "%s: polls %d, expected %d", what, vka_spv_cs_polls(w, n), want);
++}
++
++// The mark on a module of `ver`: the instructions added, where they sit, and the rest untouched
++static void marked(const char *what, uint32_t ver, unsigned f, int ext_added) {
++    uint32_t w[256]; size_t n = module(w, ver, f), on = 0;
++    validate(w, n);
++    uint32_t *o = vka_spv_cs_fair(w, n, &on);
++    CHECK(o && on == n + (ext_added ? 8 : 0) + 10 + 5, "%s: marked, %zu words from %zu", what, on, n);
++    if (!o) return;
++    validate(o, on);
++    CHECK(o[3] == BOUND + 2, "%s: two new ids, bound %u", what, o[3]);
++    int exts = 0, imports = 0, marks = 0, seen_model = 0, seen_void = 0, seen_fn = 0, caps_after_ext = 0; size_t k = 5; int same = 1;
++    for (size_t i = 5; i < on && o[i] >> 16; i += o[i] >> 16) {
++        uint32_t op = o[i] & 0xffff, len = o[i] >> 16; int added = 0;
++        if (op == 17 && exts) caps_after_ext++;
++        if (op == 10 && len == 8 && !memcmp(o + i + 1, ext_name, sizeof ext_name)) { exts++; added = ext_added; CHECK(!seen_model && !imports, "%s: the extension among the extensions", what); }
++        if (op == 11 && len == 10 && !memcmp(o + i + 2, set_name, 30)) { imports++; added = 1; CHECK(o[i + 1] == BOUND && !seen_model, "%s: the set imported as the first new id, ahead of the memory model", what); }
++        if (op == 14) seen_model = 1;
++        if (op == 19) seen_void = 1;
++        if (op == 54) seen_fn = 1;
++        if (op == 12) { marks++; added = 1; CHECK(len == 5 && o[i + 1] == T_VOID && o[i + 2] == BOUND + 1 && o[i + 3] == BOUND && o[i + 4] == 15, "%s: OpExtInst void, the set, instruction 15", what);
++                        CHECK(seen_void && !seen_fn, "%s: the mark after the void type and ahead of the functions", what); }
++        if (added) continue;
++        if (k + len > n || memcmp(o + i, w + k, len * 4)) same = 0;
++        k += len;
++    }
++    CHECK(exts == (ext_added || f & HAS_EXT ? 1 : 0) && imports == 1 && marks == 1 && !caps_after_ext, "%s: %d extension, %d import, %d mark", what, exts, imports, marks);   // SPIR-V 1.6 needs no extension
++    CHECK(same && k == n, "%s: every other instruction as it was", what);
++    CHECK(vka_spv_cs_polls(o, on) == 1, "%s: still read as a polling shader", what);
++    size_t again = 7; uint32_t *o2 = vka_spv_cs_fair(o, on, &again);
++    CHECK(!o2 && !again, "%s: a marked module is left alone", what);
++    free(o2); free(o);
++}
++
++int main(void) {
++    have_val = system("spirv-val --version >/dev/null 2>&1") == 0;
++    polls("atomic load in a loop", LOAD, 1);
++    polls("atomic or with 0 in a loop", OR0, 1);
++    polls("atomic and with all ones in a loop", AND_ALL, 1);
++    polls("atomic add of 0 in a loop", IADD0, 1);
++    polls("atomic xor with 0 in a loop", XOR0, 1);
++    polls("a loop of one block", OR0 | SINGLE, 1);
++    polls("a loop that only writes", OR1, 0);
++    polls("a read ahead of a loop that only writes", OR1 | AHEAD, 0);
++    polls("a read after a loop that only writes", OR1 | AFTER, 0);
++    polls("a one-block loop that only writes, a read after it", OR1 | SINGLE | AFTER, 0);
++    polls("a pixel shader", OR0 | FRAG, 0);
++    {   // Not a module: nothing found, nothing made
++        uint32_t w[256]; size_t n = module(w, V13, OR0), on = 7;
++        CHECK(!vka_spv_cs_polls(w, 4) && !vka_spv_cs_polls(NULL, 0), "a header alone");
++        w[0] = 0; CHECK(!vka_spv_cs_polls(w, n), "no magic number");
++        uint32_t *o = vka_spv_cs_fair(w, n, &on); CHECK(!o && !on, "no magic number: not marked"); free(o);
++        n = module(w, V13, OR0); on = 7;
++        o = vka_spv_cs_fair(w, n - 9, &on); CHECK(!o && !on, "a module cut short: not marked"); free(o);
++    }
++    marked("SPIR-V 1.3", V13, OR0, 1);
++    marked("SPIR-V 1.3, a loop of one block", V13, LOAD | SINGLE, 1);
++    marked("SPIR-V 1.3 with the extension declared", V13, OR0 | HAS_EXT, 0);
++    marked("SPIR-V 1.6", V16, OR0, 0);
++
++    // Which shaders get the mark: with the switch on (DM_VK_CS_FAIR: on by default with Turnip), and never a workgroup above 512 invocations (more than 8 waves of 64:
++    // Turnip quits the process on such a shader when it has a workgroup barrier)
++    CHECK(vka_cs_fair_on(1, 32) && vka_cs_fair_on(1, 512), "on: up to 512 invocations");
++    CHECK(!vka_cs_fair_on(0, 32), "switched off");
++    CHECK(!vka_cs_fair_on(1, 513) && !vka_cs_fair_on(1, 1024), "above 512 invocations: never");
++
++    printf("t_android_spv_cs_fair: %s (spirv-val %s)\n", fails ? "FAILED" : "ok", have_val ? "enabled" : "unavailable");
++    return fails != 0;
++}
+diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
+index 3f4dc0a..d15ee0e 100644
+--- a/dm/host/tests/Makefile
++++ b/dm/host/tests/Makefile
+@@ -113,6 +113,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_touch_pa
+ 	$(B)/t_android_shlib
+ 	$(B)/t_android_spvpatch
+ 	$(B)/t_android_spv_kill_demote
++	$(B)/t_android_spv_cs_fair
+ 	$(B)/t_android_imgmem
+ 	$(B)/t_android_zshare
+ 	$(B)/t_android_texlimit
+@@ -937,6 +938,10 @@ $(B)/t_android_fgrules: t_android_fgrules.c $(VKA)/vka_fgrules.h $(VKA)/vka_upde
+ run: $(B)/t_android_spv_kill_demote
+ $(B)/t_android_spv_kill_demote: t_android_spv_kill_demote.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_kill_demote.c $(VKA)/vka_spvpatch.c
++# Compute shaders that wait on other workgroups, found and marked for fair scheduling between workgroups (vka_spvpatch.c, vka_auto.h), validated by spirv-val when it is on the PATH.
++run: $(B)/t_android_spv_cs_fair
++$(B)/t_android_spv_cs_fair: t_android_spv_cs_fair.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_auto.h | $(B)
++	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_cs_fair.c $(VKA)/vka_spvpatch.c
+ # The replay's SPIR-V rewrite of integer-fed vertex inputs (vka_spvpatch.c): the selftest's vertex shader, validated by spirv-val when it is on the PATH; DM_VK_SPV_DIR=<.spv folder> adds those modules
+ $(B)/t_android_spvpatch: t_android_spvpatch.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_selftest_spv.h $(VKA)/vka_depthcopy_spv.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index 68b05d6..a1d05aa 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -623,6 +623,7 @@ DM_VK_COALESCE_PCT	switch	`=<percent>` (live, default 40) the share of vm.max_ma
+ DM_VK_CRUMBS	diagnostic	`=<level>` (Android, restart, default `0` off) GPU breadcrumbs: the GPU writes a number into host memory at each part's start and end of a submission (1), and before each dispatch and after each render pass (2, two barriers each); after a lost device the last number written and the ones recorded after it are printed with what each stands for (`vka_exec.c` "GPU breadcrumbs"; the present has its own lane (1 and up): a crumb at the top and the bottom of each present's command buffer and between its stages (the generated frame, the scaler, rotated copy or blit, the overlay; frame generation's input and passes), so the report names the last of them observed in host memory after the loss and the next one recorded (which does not show where the GPU stopped); a part-start crumb carries the fence of the submission it starts, or `not yet known`)
+ DM_VK_CS_ASYNC	switch	`1` (Android, live, default 0, requires `DM_VK_PSO_ASYNC` threads) lets a dispatch skip after waiting up to `DM_VK_CS_WAIT_MS` for its compute pipeline. A skipped dispatch leaves its outputs unchanged and is lost if the game only issued it once. By default a dispatch waits for its pipeline.
+ DM_VK_CS_CACHE_MAX	switch	Compute pipeline handle target (Android, live, 1024, or 384 with RAM saver). Replay retires idle handles in batches and rebuilds them on demand. 0 disables trimming.
++DM_VK_CS_FAIR	switch	`0` / `1` (Android, restart; default 1 on Turnip, 0 elsewhere) a compute shader that waits on other workgroups (it reads shared memory atomically inside a loop: `vka_spv_cs_polls`) is marked as needing every started workgroup to keep running (`vka_spv_cs_fair`: `OpExtInst` 15 of the set `NonSemantic.dxil-spirv.quirks`, Mesa's `occupancy_bounded_workgroup_fairness`), and Turnip then runs its pipelines in the Adreno's round-robin compute mode; a workgroup above 512 invocations is left unmarked with a red line, since Turnip refuses the mode there. Monster Hunter Stories 3's culling passes (128 workgroups sharing a work queue) never end on the Adreno 740 without it and the GPU hangs as the world loads; `1` marks them on any driver (one that does not know the mark ignores it), `0` leaves every shader as built
+ DM_VK_CS_SHARED_OVER	diagnostic	`1` (Android, live, off) makes compute programs whose shared memory exceeds the device's `maxComputeSharedMemorySize` anyway (by default they are not made and their dispatches are skipped); an A/B
+ DM_VK_CS_WAIT_MS	switch	`=<ms>` (Android, live, 150; `0` no wait; only with `DM_VK_CS_ASYNC`) how long a dispatch waits for a compute pipeline that neither the map nor the pipeline cache has before it is skipped: the compile starts at once on a thread of its own (`vk-cswait`, outside the asynchronous queue and its gate, one at a time), and one made in time is dispatched, so a short compile costs a short frame instead of a lost dispatch (work the game does once, as Fortune's Weave's scene-load compute, stays undone after a skip: a black sky until restart). One still being made at the deadline goes on there and its dispatches are skipped until it is made; while it runs, a further miss goes to the queue. The asynchronous stats line counts the dispatches that waited, those not made in time and the time
+ DM_VK_DEPTH_BOUNDS	switch	`0` (Android, restart, 1) ignores NVN's depth bounds (`nvnCommandBufferSetDepthBounds`), as before they were applied; by default a device with Vulkan's `depthBounds` feature tests them ([Depth bounds](reference/rendering.md#depth-bounds))
+diff --git a/docs/advanced_settings.tsv b/docs/advanced_settings.tsv
+index 320c7e2..789a413 100644
+--- a/docs/advanced_settings.tsv
++++ b/docs/advanced_settings.tsv
+@@ -625,6 +625,7 @@ DM_VK_COALESCE_PCT	developer	Graphics			text			both
+ DM_VK_CRUMBS	developer	Diagnostics			text			both							
+ DM_VK_CS_ASYNC	developer	Graphics			text			both							
+ DM_VK_CS_CACHE_MAX	developer	Memory			text			both							
++DM_VK_CS_FAIR	developer	Graphics			text		1 (compute shaders that wait on other workgroups marked for fair scheduling) with Turnip, 0 with other drivers	both							
+ DM_VK_CS_SHARED_OVER	developer	Diagnostics			text			both							
+ DM_VK_CS_WAIT_MS	developer	Graphics			text			both							
+ DM_VK_DEPTH_BOUNDS	developer	Graphics			text			both							
+diff --git a/docs/reference/shaders.md b/docs/reference/shaders.md
+index dc9124c..021bb26 100644
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -2563,3 +2563,11 @@ The opcode fixtures exercise these forms and check the emitted SPIR-V.
+ - **Cause:** Compute jobs omitted the per-thread byte count, leaving the translator at its default.
+ - **Fix:** Read the per-thread value at control offset 0x68 and size the private array accordingly. Zero or missing sizes retain the fallback.
+ - **Found on:** Synthetic Ampere local stores and loads in `test_dmsh_cs_lmem.py`.
++
++### Compute dispatches that wait on other workgroups never end on Turnip (Android)
++
++- **Symptom:** (Android, Turnip, Adreno 740) Monster Hunter Stories 3 hangs the GPU as its world loads, right after the character creator: the last breadcrumb is always "before a dispatch of `7ee317abf6c8a876`" (128 workgroups of 32 invocations), and with that one limited to one workgroup, of `3b26cbdba5da8a29` or `8be5bfe67e4231ed`. The same dispatches limited to 12 workgroups or fewer end (0.7 ms at 8), at 14 they sometimes do, at 16 never, even with 28 items of work.
++- **Cause:** these culling passes share their work between workgroups: each workgroup takes items from a queue in a buffer by atomic adds and pushes new ones, and a workgroup with nothing to do polls the queue's counters (an atomic Or with 0, a read) in a loop until no work is left and no worker is busy. That is only correct where every workgroup that has started keeps running, which the Adreno's default compute scheduling does not promise: the waves that hold the work stop being scheduled and the polling ones spin for ever. The hardware has a round-robin compute mode for it (`SP_CS_CNTL_0.COMPUTERRMODEEN`), which Turnip turns on for a pipeline whose shader has `shader_info.occupancy_bounded_workgroup_fairness`, keeping at most 8 waves resident on the GPUs whose errata needs it; Mesa sets that from the mark dxil-spirv puts on such shaders, `OpExtInst` 15 of the set `NonSemantic.dxil-spirv.quirks`. Not the cause, each measured: missing shaders, a virtual pool armed late, the subgroup barriers (removed, it hangs sooner), 128-lane waves (pinned, the same hang). Qualcomm's own driver (V@0676) runs the game's subgroup shaders one lane at a time, 1.6 fps.
++- **Fix:** general, in the replay: `cs_fair` (`vka_shader.c` `prep_words`) gives every module of a compute shader that reads shared memory atomically inside a loop (`vka_spv_cs_polls`, `vka_spvpatch.c`: `OpAtomicLoad`, or an atomic Or / Xor / IAdd / ISub of constant 0 or And of all ones, between a loop's `OpLoopMerge` and its merge block or ahead of it in a one-block loop) that mark (`vka_spv_cs_fair`: the set imported, `SPV_KHR_non_semantic_info` declared below SPIR-V 1.6, the instruction ahead of the functions). `DM_VK_CS_FAIR`: 1 on Turnip, 0 elsewhere. A workgroup above 512 invocations is left unmarked with a red line (`vka_cs_fair_on`, `vka_auto.h`): Turnip quits the process on a shader with a workgroup barrier that asks for the mode with more than 8 waves a workgroup, which `TU_DEBUG=computeroundrobin` (the mode for every compute shader) runs into on this game ("requires forward progress but uses more than 8 waves"). The mark changes those modules only, so the pipeline cache keeps every other pipeline.
++- **Check:** `t_android_spv_cs_fair` (`dm/host/tests`): loops of several blocks and of one with each read form are found; a loop that only writes, a read ahead of or after such a loop, and a pixel shader are not; the marked module passes `spirv-val` at SPIR-V 1.3 and 1.6, has one extension, one import and one mark with everything else as it was, and a second run leaves it alone. On the game's library the rule finds 42 modules of 21 compute shaders (none above 512 invocations) out of 9,858 compute modules, and none in Persona 3 Reload's prebuilt library. On the device (Turnip 27.0.0, Adreno 740) the world loads and the opening plays in three runs of three, `7ee317abf6c8a876` at 128 workgroups 0.44 ms a dispatch; the same build with `DM_VK_CS_FAIR=0` hangs the GPU 17 s after the creator's confirm.
++- **Found on:** [Monster Hunter Stories 3](../../dm/games/0400D1E0237CC000/README.md).
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index 69cbba0..eb54684 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -1555,6 +1555,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - a shader that writes an output vector from registers that run into RZ left the components from RZ on as they were: in a geometry shader that emits in a loop, the previous emit's values, or undefined values on the first emit. Xenoblade Chronicles 3 - Nintendo Switch 2 Edition's particle spawn geometry shader writes its new particles this way: where its points are captured by transform feedback, new particles take garbage positions and parameters. → [Vector attribute stores from RZ kept the old components](../reference/shaders.md#vector-attribute-stores-from-rz-kept-the-old-components)
+ - The GPU stalls on a compute dispatch early in startup. → [Workgroup barriers after lane exits](../reference/shaders.md#workgroup-barriers-after-lane-exits)
+ - A shader declaring 4,752 bytes gets space for only 1,024 words. → [NVN2 compute spills exceed a fixed 4 KiB private array](../reference/shaders.md#nvn2-compute-spills-exceed-a-fixed-4-kib-private-array)
++- (Android, Turnip, Adreno 740) Monster Hunter Stories 3 hangs the GPU as its world loads, right after the character creator: the last breadcrumb is always "before a dispatch of `7ee317abf6c8a876`" (128 workgroups of 32 invocations), and with that one limited to one workgroup, of `3b26cbdba5da8a29` or `8be5bfe67e4231ed`. The same dispatches limited to 12 workgroups or fewer end (0.7 ms at 8), at 14 they sometimes do, at 16 never, even with 28 items of work. → [Compute dispatches that wait on other workgroups never end on Turnip (Android)](../reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)
+ 
+ ## Cheats on a Switch
+ 
+diff --git a/dm/games/0400D1E0237CC000/README.md b/dm/games/0400D1E0237CC000/README.md
+index a4d1817..41908dd 100644
+--- a/dm/games/0400D1E0237CC000/README.md
++++ b/dm/games/0400D1E0237CC000/README.md
+@@ -11,3 +11,5 @@ The [manifest](pso_manifest.tsv) lists 1,505 upstream pipeline keys. Prepare mus
+ ## Open on Android
+ 
+ Verify the alias reservation, compute image bindings and the first rendered scene. Gameplay has yet to be verified here.
++
++On an Adreno 740 with Turnip 27.0.0 the character creator draws and the world loads: the opening plays (12 to 21 frames a second in its first minute and a half, 22 to 36 after; the GPU busy about 43 ms a frame in one sample there). The world load needs the culling passes' workgroups scheduled fairly ([Compute dispatches that wait on other workgroups never end on Turnip](../../../docs/reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)); `DM_VK_CS_FAIR=0` brings the hang back (17 s after the creator's confirm, on the same build). Play beyond the opening has yet to be verified.
