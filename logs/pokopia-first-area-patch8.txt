@@ -1,0 +1,54 @@
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] build Banana Native test · android@1c702fc+dirty · signer <masked>
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_LAYER_DIR=<path>
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_NDSR=4
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_NDSR_SHARP=0.25
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_FSR=0
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_FSR_SHARP=0.25
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_PRESENT_NEAREST=0
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_DRIVER=<path>
+12-24 08:36:55.639 I/nxnative(16118): [nxlaunch] env DM_VK_PSO_ASYNC=2
+12-24 08:36:55.641 I/nxnative(16118): [nxlaunch] [readiness] 0400A3A01EE4C000: PASS; Turnip Adreno (TM) 740, Vulkan 1.4.367; driver Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, version 0x6863063, custom driver Turnip_27.0.0-R2; RAM 14.9 GiB, Android SDK 33
+12-24 08:36:55.643 I/nxnative(16118): [nxlaunch] GPU driver: Turnip 27.0.0-R2 (Vulkan 1.4.367) (<app files>) (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+12-24 08:36:55.767 I/nxnative(16118): [dm] [vk] driver: Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, conformance 1.4.6.1, driver version 0x6863063; custom (DM_VK_DRIVER)
+12-24 08:36:55.768 I/nxnative(16118): [dm] [vk] subgroups: size 128, stages 0x3f (geometry yes, fragment yes, vertex yes), operations 0x6ff, quad operations in all stages yes, required size stages 0x30
+12-24 08:36:56.090 I/nxnative(16118): [dm] [vk] shader 2118ab534fac88c6: subgroup operations rewritten as one-invocation subgroups (a compute shader's per-warp reduction on Turnip: DM_VK_CS_DEDUP_ONE_LANE)
+12-24 08:37:02.222 I/nxnative(16118): [dm] [vk] shader d389007236d895f6: subgroup operations rewritten as one-invocation subgroups (a compute shader's per-warp reduction on Turnip: DM_VK_CS_DEDUP_ONE_LANE)
+12-24 08:37:02.224 I/nxnative(16118): [dm] [vk] shader 77b2dbf12350f983: subgroup operations rewritten as one-invocation subgroups (a compute shader's per-warp reduction on Turnip: DM_VK_CS_DEDUP_ONE_LANE)
+12-24 08:37:02.389 I/nxnative(16118): [dm] [vk] prepare: the game goes on (startup queue finished) after 6.3 s: 34 of 34 pipeline keys finished, 34 made, 0 already in the pipeline cache, 0 dropped, 0 shader pairs tried
+12-24 08:37:07.206 I/nxnative(16118): [dm] [vk] fps: 0.4 game frames a second (0.0 ms), 0.4 presented
+12-24 08:37:07.249 W/nxnative(16118): [dm] [RED] vk: block-linear texture serial 5518 (format 0x2e, pool flags 0xa2) cannot be copied back into its storage: the CPU reads what it held
+12-24 08:37:22.382 I/nxnative(16118): [dm] [vk] fps: 58.6 game frames a second (17.1 ms), 58.6 presented
+12-24 08:37:38.264 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:37:53.392 I/nxnative(16118): [dm] [vk] fps: 60.2 game frames a second (16.6 ms), 60.2 presented
+12-24 08:38:08.547 I/nxnative(16118): [dm] [vk] fps: 59.9 game frames a second (16.7 ms), 59.9 presented
+12-24 08:38:23.670 I/nxnative(16118): [dm] [vk] fps: 59.2 game frames a second (16.9 ms), 59.2 presented
+12-24 08:38:38.796 I/nxnative(16118): [dm] [vk] fps: 59.7 game frames a second (16.8 ms), 59.7 presented
+12-24 08:38:53.908 I/nxnative(16118): [dm] [vk] fps: 59.4 game frames a second (16.8 ms), 59.4 presented
+12-24 08:39:09.054 I/nxnative(16118): [dm] [vk] fps: 59.8 game frames a second (16.7 ms), 59.8 presented
+12-24 08:39:24.190 I/nxnative(16118): [dm] [vk] fps: 59.1 game frames a second (16.9 ms), 59.1 presented
+12-24 08:39:39.283 I/nxnative(16118): [dm] [vk] fps: 59.8 game frames a second (16.7 ms), 59.8 presented
+12-24 08:39:54.402 I/nxnative(16118): [dm] [vk] fps: 59.8 game frames a second (16.7 ms), 59.8 presented
+12-24 08:40:10.000 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:40:25.111 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:40:40.228 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:40:55.341 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:41:10.454 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:41:25.584 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:41:40.703 I/nxnative(16118): [dm] [vk] fps: 59.7 game frames a second (16.8 ms), 59.7 presented
+12-24 08:41:49.567 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 10920 is no buffer texture with storage: bound as null (shader bff78079a7a11fdd stage 0 binding 2, uniform, frame 16143)
+12-24 08:41:51.106 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 10920 is no buffer texture with storage: bound as null (shader f76c715925629025 stage 0 binding 2, uniform, frame 16143)
+12-24 08:41:56.469 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 12296 is no buffer texture with storage: bound as null (shader bff78079a7a11fdd stage 0 binding 2, uniform, frame 16144)
+12-24 08:41:56.471 I/nxnative(16118): [dm] [vk] fps: 3.1 game frames a second (16.0 ms), 3.1 presented
+12-24 08:41:56.492 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 12296 is no buffer texture with storage: bound as null (shader 8414039302511dea stage 0 binding 3, uniform, frame 16144)
+12-24 08:41:56.496 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 12296 is no buffer texture with storage: bound as null (shader f76c715925629025 stage 0 binding 2, uniform, frame 16144)
+12-24 08:41:56.568 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 12296 is no buffer texture with storage: bound as null (shader ba919c98fb369f22 stage 0 binding 3, uniform, frame 16144)
+12-24 08:41:56.573 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 13661 is no buffer texture with storage: bound as null (shader 8414039302511dea stage 0 binding 3, uniform, frame 16145)
+12-24 08:41:56.574 W/nxnative(16118): [dm] [RED] vk: texel buffer binding: texture ID 13661 is no buffer texture with storage: bound as null (shader bff78079a7a11fdd stage 0 binding 2, uniform, frame 16145)
+12-24 08:42:11.904 I/nxnative(16118): [dm] [vk] fps: 59.4 game frames a second (16.8 ms), 59.4 presented
+12-24 08:42:27.078 I/nxnative(16118): [dm] [vk] fps: 59.4 game frames a second (16.8 ms), 59.4 presented
+12-24 08:42:42.209 I/nxnative(16118): [dm] [vk] fps: 59.3 game frames a second (16.9 ms), 59.3 presented
+12-24 08:42:57.505 I/nxnative(16118): [dm] [vk] fps: 53.6 game frames a second (18.7 ms), 53.6 presented
+12-24 08:43:12.625 I/nxnative(16118): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:43:27.850 I/nxnative(16118): [dm] [vk] fps: 58.9 game frames a second (17.0 ms), 58.9 presented
+12-24 08:43:42.999 I/nxnative(16118): [dm] [vk] fps: 59.2 game frames a second (16.9 ms), 59.2 presented
+12-24 08:43:44.939 I/nxnative(16118): [dm] [nvn] pipelines up to frame 22500: 430 graphics + 35 compute pipelines (0 failed, 0 compute (program, layout) pairs not made for shared memory, 210 on the frame path), 91 set layouts, 42387 ms creating; libraries 2 vertex input / 148 pre-rasterization / 155 fragment shader / 31 fragment output / 0 combined, 15185 ms; 206 linked (3.6 ms), 206 optimized in the background, 0 waiting; cache-only tries 18 hit / 206 mis

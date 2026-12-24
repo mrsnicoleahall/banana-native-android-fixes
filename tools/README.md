@@ -6,7 +6,7 @@ arguments named in each file's first line.
 
 | File | Reads | Gives |
 |---|---|---|
-| `log_extract.py <logcat> <pid> scissor\|split\|order` | a `adb logcat -v time nxnative:V` capture | the lines of one start worth sharing (build, driver, switches, frame rates, the timed frames and their steps), with paths and the card's ID masked and the software-keyboard lines dropped. The extracts in `logs/` from 24 December were made with it. |
+| `log_extract.py <logcat> <pid> scissor\|split\|order\|run` | a `adb logcat -v time nxnative:V` capture | the lines of one start worth sharing (build, driver, switches, frame rates, the timed frames and their steps), with paths and the card's ID masked and the software-keyboard lines dropped. The extracts in `logs/` from 24 December were made with it; `run` is the short one for "how did this game run" (every frame rate line, each shader a rule rewrote, the last pipeline count). |
 | `dispatch_steps.py <logcat> <out.json>` | the same, from a run with `DM_VK_GPUPROF=<n>`, `DM_VK_GPUPROF_LIST=1` and `DM_VK_DISPATCH_ORDER=1` | GPU time by compute shader (dispatches a frame, ms a frame, µs a dispatch, workgroups a dispatch) and by kind of step |
 | `mesh_steps.py <logcat> <pid> [frames]` | a run with the frame listing on | per timed frame, the steps of the mesh-through-compute batches in order, and their totals |
 | `mesh_census.py <dm/gfx/tools> <dmsh_vk.lib>` | a game's Vulkan shader library | every task / mesh program's subgroup operations (shuffles, ballots, broadcasts), atomics and size, and how many programs fall in each class |

@@ -11,6 +11,10 @@ Base: the `android` branch at commit `1c702fc` (23 December 2026). On 24 Decembe
 changed 10 of the 72 files these patches touch (docs and the two switch tables, `dm/games/README.md`, `game.py`,
 `vka_draw.c`, the host tests' Makefile) and none of the translator files. The patches are not rebased onto it.
 
+Games run on the patched build: Persona 3 Reload (plays), Monster Hunter Stories 3 (reaches its first field, 17 fps:
+too slow to play) and Pokémon Pokopia (plays, 54 to 60 fps in its first area: see
+[its section](#pokémon-pokopia-on-the-same-build)).
+
 | # | Patch | Fixes | Checked on a device |
 |---|-------|-------|---------------------|
 | 1 | [`0001-image-atomics-aligned-uniform-handle.patch`](patches/0001-image-atomics-aligned-uniform-handle.patch) | Compute shaders lose their image handles on Android. Persona 3 Reload: characters glow white | Yes |
@@ -1051,6 +1055,45 @@ play: 17 fps standing at the field's start. I have not gone further than a few s
 **Status, 24 December 2026.** The work on this game stops here for now: at 17 fps it is not playable on this
 device, and the game is off it again. The patches, the logs and the measurements stay as they are. For whoever goes
 on, the breakdown under "The field is slow" above is the place to start.
+
+## Pokémon Pokopia on the same build
+
+Not a patch: a second Switch 2 game run on the patch 8 build, to see what the patches do to a game they were not
+written for. Pokémon Pokopia (title ID `0400A3A01EE4C000`, v2.0.1a) plays at 54 to 60 fps in its first area on the
+AYN Thor (Snapdragon 8 Gen 2, Adreno 740, Turnip 27.0.0-R2, Android 13), with a picture that looks right.
+
+### What was checked
+
+- The pack: all 8,189 of the shaders the packer selects convert (1,240 compute, 5,844 pixel, 1,105 vertex), and
+  all 8,253 modules of the library validate.
+- One start from no save, 24 December, about seven minutes: the language screen, the opening, the character
+  maker, the load into the world, and the first area with the player under control.
+- Frame rate, as the log's 15 second averages: 58.6 to 60.2 fps from the language screen through the opening and
+  the character maker; one average of 3.1 fps across the load into the world (about 15 s); 59.3 fps standing in the
+  first area; 53.6, 59.5, 58.9 and 59.2 fps while walking and turning the camera for 40 s.
+- The picture looked right in every screen I looked at: nothing missing, no wrong colours, no blinking.
+- 430 graphics and 35 compute pipelines were made and none failed. No crash line, no GPU hang, no "isn't
+  responding" box. The game's process held 7.8 GB at the end, with 6.1 GB of the device's 15.6 GB still available.
+- Of the Turnip rules in these patches, one fired: patch 7's compute rule (`DM_VK_CS_DEDUP_ONE_LANE`), on three
+  shaders (`2118ab534fac88c6`, `d389007236d895f6`, `77b2dbf12350f983`). Patch 5's fair scheduling, the pixel-shader
+  rules of patches 6 and 7 and patch 8's `NonUniform` decoration logged nothing for this game.
+- Red lines: 9, of two kinds. One `block-linear texture serial … cannot be copied back into its storage: the CPU
+  reads what it held` at the start, and 8 `texel buffer binding: texture ID … is no buffer texture with storage:
+  bound as null` in three frames of the load into the world (4 shaders, 3 texture IDs). I did not look into
+  either, and saw no fault in the picture that I could put down to them.
+- Persona 3 Reload on the same app build (its game list now Persona and Pokopia): it reaches its first prompt at
+  59.5 fps with no red line.
+
+Extracts: [`logs/pokopia-first-area-patch8.txt`](logs/pokopia-first-area-patch8.txt),
+[`logs/persona3-after-pokopia-build.txt`](logs/persona3-after-pokopia-build.txt).
+
+### What was not checked
+
+- The game on a build without these patches. So I do not know which of them it needs, whether its shaders all
+  convert on the unpatched branch, or whether the three rewritten compute shaders change its speed.
+- Anything past the first few steps in the first area: no long session, no later areas, no saving and loading
+  (the test save was deleted afterwards).
+- Any other driver or device.
 
 ## Tools and extras
 

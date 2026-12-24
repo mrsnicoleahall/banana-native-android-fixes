@@ -1,0 +1,22 @@
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] build Banana Native test · android@1c702fc+dirty · signer <masked>
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_LAYER_DIR=<path>
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_NDSR=4
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_NDSR_SHARP=0.25
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_FSR=0
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_FSR_SHARP=0.25
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_PRESENT_NEAREST=0
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_DRIVER=<path>
+12-24 08:44:15.290 I/nxnative(19420): [nxlaunch] env DM_VK_PSO_ASYNC=2
+12-24 08:44:15.292 I/nxnative(19420): [nxlaunch] [readiness] 040091C0232EE000: WARN; Turnip Adreno (TM) 740, Vulkan 1.4.367; driver Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, version 0x6863063, custom driver Turnip_27.0.0-R2; RAM 14.9 GiB, Android SDK 33; missing (degraded): Status on Android
+12-24 08:44:15.294 I/nxnative(19420): [nxlaunch] GPU driver: Turnip 27.0.0-R2 (Vulkan 1.4.367) (<app files>) (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)
+12-24 08:44:16.192 I/nxnative(19420): [dm] [vk] driver: Turnip (Mesa 27.0.0-devel (git-2648b2059f)), driver ID 18, conformance 1.4.6.1, driver version 0x6863063; custom (DM_VK_DRIVER)
+12-24 08:44:16.193 I/nxnative(19420): [dm] [vk] subgroups: size 128, stages 0x3f (geometry yes, fragment yes, vertex yes), operations 0x6ff, quad operations in all stages yes, required size stages 0x30
+12-24 08:44:18.084 I/nxnative(19420): [dm] [vk] shader df531fba14a47082: subgroup operations rewritten as a subgroup of its quad (a pixel shader that works per warp on Turnip: DM_VK_PS_DEDUP_ONE_LANE)
+12-24 08:44:18.139 I/nxnative(19420): [dm] [vk] shader 84791510b7baadb9: subgroup operations rewritten as one-invocation subgroups (a compute shader's per-warp reduction on Turnip: DM_VK_CS_DEDUP_ONE_LANE)
+12-24 08:44:18.140 I/nxnative(19420): [dm] [vk] shader a46c04750eccfd29: pool reads at an ID that is not uniform decorated NonUniform (DM_VK_POOL_NONUNIFORM)
+12-24 08:44:18.182 I/nxnative(19420): [dm] [vk] prepare: the game goes on (startup queue finished) after 0.1 s: 308 of 308 pipeline keys finished, 269 made, 0 already in the pipeline cache, 39 dropped, 256 shader pairs tried
+12-24 08:44:18.213 I/nxnative(19420): [dm] [vk] fps: 3.1 game frames a second (17.7 ms), 3.1 presented
+12-24 08:44:33.371 I/nxnative(19420): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:44:48.476 I/nxnative(19420): [dm] [vk] fps: 59.5 game frames a second (16.8 ms), 59.5 presented
+12-24 08:45:03.576 I/nxnative(19420): [dm] [vk] fps: 59.7 game frames a second (16.8 ms), 59.7 presented
+12-24 08:45:08.892 I/nxnative(19420): [dm] [nvn] pipelines up to frame 3000: 237 graphics + 32 compute pipelines (0 failed, 0 compute (program, layout) pairs not made for shared memory, 0 on the frame path), 138 set layouts, 15 ms creating; libraries 0 vertex input / 133 pre-rasterization / 252 fragment shader / 0 fragment output / 0 combined, 4 ms; 0 linked (0.0 ms), 0 optimized in the background, 0 waiting; cache-only tries 0 hit / 0 missed (0 ms in the 
