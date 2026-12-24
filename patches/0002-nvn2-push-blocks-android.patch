@@ -1,0 +1,343 @@
+diff --git a/dm/gfx/nvn/dmsh_abi.h b/dm/gfx/nvn/dmsh_abi.h
+index b66db93..4443873 100644
+--- a/dm/gfx/nvn/dmsh_abi.h
++++ b/dm/gfx/nvn/dmsh_abi.h
+@@ -36,9 +36,13 @@
+ #define DMSH_C0_CS_UBO_SLOTS 16          // uniform slots of that table
+ 
+ // NVN2 push constants (nvnCommandBufferPushGraphicsConstants / PushComputeConstants): the bytes the game pushes, read by its shaders as c[24] (the translator maps NVN2
+-// compute's c0 push region there); one block for the graphics stages, one for compute
++// compute's c0 push region there). The game names a block with each push: block 0 holds the constants every stage reads, block 1 + i the buffer entries and handles of
++// graphics stage i (vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4), which that stage reads as c[DMSH_NVN2_STAGE_BANK + i]; compute has block 0 and its own block 1.
++// The blocks lie one after the other in c[24], DMSH_PUSH_SIZE bytes each (InstEmitAmpere.cs AMapC0, AStageBlock); one such bank for the graphics stages, one for compute
+ #define DMSH_PUSH_BANK 24
+ #define DMSH_PUSH_SIZE 0x100             // bytes of a block
++#define DMSH_PUSH_BLOCKS 6               // blocks of the bank
++#define DMSH_NVN2_STAGE_BANK 25          // graphics stage 0's own bank
+ #define DMSH_C0_POINT_SIZE 0x610         // graphics stages: the largest point size, to which GLSLC clamps a shader-written gl_PointSize (Super Mario Odyssey's point sprites)
+ #define DMSH_C0_SAMPLE_TABLE 0x620       // pixel stage: GLSLC's sample position table, one byte per (pixel of the location grid, sample): x and y in 1/16 pixel, low and high nibble
+ #define DMSH_C0_SAMPLE_BYTES 16          // bytes of that table
+diff --git a/dm/gfx/nvn/dmsh_abi_vk.h b/dm/gfx/nvn/dmsh_abi_vk.h
+index e6a372a..69c5665 100644
+--- a/dm/gfx/nvn/dmsh_abi_vk.h
++++ b/dm/gfx/nvn/dmsh_abi_vk.h
+@@ -60,7 +60,7 @@
+ // Binding kinds as numbers: the same kinds as dmsh_abi.h's DMSH_KIND_* strings (the comment names each); what fills them is the same as on Metal
+ #define DMSH_VK_KIND_CBUF 1              // cbuf: uniform slot reg (c[3 + reg]), UNIFORM_BUFFER at the bound address and size
+ #define DMSH_VK_KIND_C1 2                // c1: the shader's own c1 bytes (entry c1_off / c1_len in the blob), UNIFORM_BUFFER
+-#define DMSH_VK_KIND_DRVCB 3             // drvcb: driver segment c[reg] (0 or 2: DMSH_DRV_SIZE bytes filled from the bindings; DMSH_PUSH_BANK: the pushed DMSH_PUSH_SIZE bytes)
++#define DMSH_VK_KIND_DRVCB 3             // drvcb: driver segment c[reg] (0 or 2: DMSH_DRV_SIZE bytes filled from the bindings; DMSH_PUSH_BANK: the pushed bytes, DMSH_PUSH_BLOCKS blocks of DMSH_PUSH_SIZE)
+ #define DMSH_VK_KIND_SUPPORT 4           // support: Ryujinx's support buffer (render scale 1.0, no BGRA swap), UNIFORM_BUFFER
+ #define DMSH_VK_KIND_SBUF 5              // sbuf: storage buffer slot reg, address and size from the stage's c0 table; flag RW
+ #define DMSH_VK_KIND_SBUF_UBO 6          // sbuf_ubo: storage buffer whose address is in uniform slot reg at byte off
+diff --git a/dm/gfx/nvn/hle_nvn.c b/dm/gfx/nvn/hle_nvn.c
+index 543dff7..4a1952f 100644
+--- a/dm/gfx/nvn/hle_nvn.c
++++ b/dm/gfx/nvn/hle_nvn.c
+@@ -4291,13 +4291,17 @@ NVN_NOPROTO(nvnCommandBufferEvaluateDlss, void, NVNcommandBuffer *c, const dlss_
+     memcpy(o->mv, p->mv, sizeof o->mv); memcpy(o->jitter, p->jitter, sizeof o->jitter); o->pre_exposure = p->pre_exposure; o->reset = p->reset != 0;
+ }
+ 
+-// NVN2 push constants: (command buffer, a word seen 0, byte offset, size, data). The bytes form a constant block of the graphics stages or of compute, which their shaders read
++// NVN2 push constants: (command buffer, block, byte offset, size, data). The bytes form a constant block of the graphics stages or of compute, which their shaders read
+ // as c[24] (DMSH_PUSH_BANK; NVN2 compute's own c0 layout starts with them, which the translator maps there). Donkey Kong Bananza's upscaler pushes (1 / w, 1 / h, w, h) of its
+ // target for its graphics passes, and two integer rectangles (source, destination) for its compute network
+ static void push_const(NVNcommandBuffer *c, int compute, uint64_t w, uint64_t off, uint64_t n, const void *data) {
+-    if (w) { static int once; if (!once++) LOG("[RED] push constants with the word before the offset %#llx: its meaning is not known", (unsigned long long)w); }
+-    if (off + n > DMSH_PUSH_SIZE || !data) { static int k; if (k++ < 8) LOG("[RED] push constants at %#llx + %#llx: beyond the host's %#x-byte block, dropped", (unsigned long long)off, (unsigned long long)n, DMSH_PUSH_SIZE); return; }
+-    p_push_const *r = RECN(c, OP_PUSH_CONST, p_push_const, data, n); r->compute = (uint16_t)compute; r->offset = (uint16_t)off; r->size = (uint32_t)n; memcpy(r->data, data, n);
++    // The word before the offset names the block (dmsh_abi.h DMSH_PUSH_BLOCKS): 0 the group's constants, 1 + i the buffer entries and handles of graphics stage i (compute:
++    // block 1 for its one stage), which the stage reads through a bank of its own. The host keeps the blocks one after the other in c[24]. Taken for block 0 whatever the
++    // word said, Monster Hunter Stories 3's stage entries overwrote its constants and each other (after upstream nxnative ccd834e06a, PRAGMATA)
++    const uint64_t blocks = compute ? 2 : DMSH_PUSH_BLOCKS;
++    if (w >= blocks) { static int once; if (!once++) LOG("[RED] %s push constants into block %llu (%#llx + %#llx): the host keeps %llu, dropped", compute ? "compute" : "graphics", (unsigned long long)w, (unsigned long long)off, (unsigned long long)n, (unsigned long long)blocks); return; }
++    if (off > DMSH_PUSH_SIZE || n > DMSH_PUSH_SIZE - off || !data) { static int k; if (k++ < 8) LOG("[RED] push constants at %#llx + %#llx: beyond the host's %#x-byte block, dropped", (unsigned long long)off, (unsigned long long)n, DMSH_PUSH_SIZE); return; }
++    p_push_const *r = RECN(c, OP_PUSH_CONST, p_push_const, data, n); r->compute = (uint16_t)compute; r->offset = (uint16_t)(w * DMSH_PUSH_SIZE + off); r->size = (uint32_t)n; memcpy(r->data, data, n);
+ }
+ NVN_NOPROTO(nvnCommandBufferPushGraphicsConstants, void, NVNcommandBuffer *c, uint64_t w, uint64_t off, uint64_t n, const void *data) { push_const(c, 0, w, off, n, data); }
+ NVN_NOPROTO(nvnCommandBufferPushComputeConstants, void, NVNcommandBuffer *c, uint64_t w, uint64_t off, uint64_t n, const void *data) { push_const(c, 1, w, off, n, data); }
+diff --git a/dm/gfx/nvn/nvn_mtl.m b/dm/gfx/nvn/nvn_mtl.m
+index 5cd7f45..597ff09 100644
+--- a/dm/gfx/nvn/nvn_mtl.m
++++ b/dm/gfx/nvn/nvn_mtl.m
+@@ -4801,7 +4801,7 @@ static size_t arena_alloc(size_t n, __strong id<MTLBuffer> *buf) {
+     uint32_t st_vmask[2], st_wmask[2], st_ref[2];
+     p_poly_offset po; float vp[16][4]; float dr[2]; int has_vp; int depth_clamp; uint8_t vp_sw[16][4];   // vp_sw: viewport swizzles XOR the identity (p_vp_swizzle)
+     float blend_color[4], alpha_ref; int64_t copy_stride, copy_img_stride;   // alpha_ref: SetAlphaRef (at_bind)
+-    uint8_t push[2][DMSH_PUSH_SIZE];   // NVN2 push constants of the graphics stages and of compute (p_push_const), bound as c[24]
++    uint8_t push[2][DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE];   // NVN2 push constants of the graphics stages and of compute, every block (p_push_const), bound as c[24]
+     p_tf_bind tf[4]; int tf_on, rast_discard;   // capture buffers and enables; byte offsets and captured count stay on the GPU (nvn_feedback.inc)
+     int tex_base, samp_base;   // host-table bases of the texture / sampler pool bound (OP_SET_TEX_POOL / OP_SET_SAMP_POOL), for handles read at replay from uniform buffers (encode_args)
+ } S;
+@@ -7521,8 +7521,8 @@ static int encode_args_(id<MTL4CommandEncoder> en, NvShader *sh, int nvn_stage,
+             slots[aid] = support_gpu();
+             USE(support_buf(), MTLResourceUsageRead);
+         } else if (b->kind == NVN_RB_PUSH) {   // NVN2 push constants (c[24]): the stage group's current block
+-            id<MTLBuffer> db; size_t doff = arena_alloc(DMSH_PUSH_SIZE, &db);
+-            memcpy((uint8_t *)db.contents + doff, S.push[nvn_stage == 5 ? 1 : 0], DMSH_PUSH_SIZE);
++            id<MTLBuffer> db; size_t doff = arena_alloc(sizeof S.push[0], &db);
++            memcpy((uint8_t *)db.contents + doff, S.push[nvn_stage == 5 ? 1 : 0], sizeof S.push[0]);
+             slots[aid] = g_cur_arena->gpu + doff; USE(db, MTLResourceUsageRead);
+         } else if (b->kind == NVN_RB_DRV0 || b->kind == NVN_RB_DRV2) {
+             // NVN driver constant segments: those proven unread by static analysis at packaging time are supplied as 0; those read are filled on the spot from the current bindings - c0 = storage buffer table (base + 0x10 r: address 64 bits, size 32 bits),
+diff --git a/dm/gfx/nvn/nvn_obj.h b/dm/gfx/nvn/nvn_obj.h
+index b79c51d..a8ae683 100644
+--- a/dm/gfx/nvn/nvn_obj.h
++++ b/dm/gfx/nvn/nvn_obj.h
+@@ -337,7 +337,7 @@ static inline int nvn_snap_relocate(uint8_t *copy, const uint8_t *src, uint32_t
+ typedef struct { uint64_t addr, size; uint32_t value, _pad; } p_clear_buf;   // buffer filled with a 32-bit value (ClearBuffer)
+ typedef struct { float rgba[4]; } p_blend_color;
+ typedef struct { float ref; } p_alpha_ref;
+-typedef struct { uint16_t compute, offset; uint32_t size; uint8_t data[]; } p_push_const;   // NVN2 push constants: the bytes at offset in the graphics or compute block (DMSH_PUSH_*)   // SetAlphaRef: the reference of the alpha test (ColorStateSetAlphaTest; nvn_mtl.m at_bind)
++typedef struct { uint16_t compute, offset; uint32_t size; uint8_t data[]; } p_push_const;   // NVN2 push constants: the bytes at offset in the graphics or compute group's c[24] (block b at b * DMSH_PUSH_SIZE)   // SetAlphaRef: the reference of the alpha test (ColorStateSetAlphaTest; nvn_mtl.m at_bind)
+ typedef struct { int32_t index, pad; uint64_t addr, size; } p_tf_bind;   // BindTransformFeedbackBuffer(s): one record per buffer (index 0-3)
+ typedef struct { int32_t what, pad; uint64_t ctl; } p_tf_state;          // what: 0 begin, 1 end, 2 pause, 3 resume; ctl = the game's 32-byte control buffer
+ typedef struct { int32_t on; } p_rast_discard;
+diff --git a/dm/gfx/tools/dmsh_build.py b/dm/gfx/tools/dmsh_build.py
+index 5991198..dde3c87 100644
+--- a/dm/gfx/tools/dmsh_build.py
++++ b/dm/gfx/tools/dmsh_build.py
+@@ -512,7 +512,17 @@ def job_for(key, name, rec, w):
+         if stage == 'cs':
+             if lmem := dmsh_ampere.compute_local_memory(rec[ci:]):
+                 extra['lmem'] = lmem
+-            extra['nvn2_cs'] = [rec[ci + 0xb1], rec[ci + 0xb2], rec[ci + 0xb3], struct.unpack_from('<H', rec, ci + 0xba)[0], rec[ci + 0xa9] * 4, rec[ci + 0xb4], rec[ci + 0xb5]]
++            # +0xaa: the words of push block 1, which lies between push block 0 and the uniform entries and holds the buffer entries and handles the game pushes for the
++            # stage (PRAGMATA, Monster Hunter Stories 3: up to 60 words); the translator maps it to c[24] + 0x100 (AMapC0 layout[7]). Left out, its reads were taken for
++            # uniform slots the game never bound, and the GPU never finished Monster Hunter Stories 3's first 3D frame (a compute kernel waits on a counter behind one)
++            extra['nvn2_cs'] = [rec[ci + 0xb1], rec[ci + 0xb2], rec[ci + 0xb3], struct.unpack_from('<H', rec, ci + 0xba)[0], rec[ci + 0xa9] * 4, rec[ci + 0xb4], rec[ci + 0xb5],
++                                rec[ci + 0xaa] * 4]
++        else:
++            # A graphics stage reads the buffer entries the game pushes for it from a bank of its own, c[DMSH_NVN2_STAGE_BANK + stage index] (dmsh_abi.h; vertex 0, hull or
++            # mesh 1, domain 2, geometry 3, pixel 4), which the translator maps to the stage's push block in c[24] (InstEmitAmpere.cs AStageBlock). Without the bank's
++            # number the translator refuses the read (Monster Hunter Stories 3: 28,374 of 45,863 shaders, "constant bank c[N], which is not this stage's buffer bank")
++            stage_index = {'vs': 0, 'hs': 1, 'ms': 1, 'ds': 2, 'gs': 3, 'ps': 4}.get(stage)
++            if stage_index is not None: extra['stage_bank'] = abi.NVN2_STAGE_BANK + stage_index
+     else:
+         c1o, c1t = struct.unpack_from('<2I', rec, ci + 0x700)   # control segment +0x700: c1 relative to the start of the instruction area, +0x704: total length of the instruction area (c1 = what lies between the two; lengths across the whole library are 0 / 256 / 512 / 768)
+         c1 = rec[0x38 + c1o:0x38 + c1t]
+diff --git a/dm/gfx/vk_android/vka_abi_compat.h b/dm/gfx/vk_android/vka_abi_compat.h
+index 10e13fc..f331196 100644
+--- a/dm/gfx/vk_android/vka_abi_compat.h
++++ b/dm/gfx/vk_android/vka_abi_compat.h
+@@ -14,9 +14,9 @@
+ 
+ // The host ABI the rows were checked against: when DMSH_VK_ABI moves, the table is not used (vka_abi_compat_of) until its rows are checked again against the new
+ // headers and this line is raised (the unit test t_android_shlib fails meanwhile)
+-#define VKA_ABI_COMPAT_FOR "33cfc5a2bc13"
++#define VKA_ABI_COMPAT_FOR "8741d864e579"
+ // The rows' ABIs, space-separated, in the table's order: what the launcher reads (build.gradle NX_DMSH_VK_ABI_COMPAT, ShaderLibs.playable)
+-#define DMSH_VK_ABI_COMPAT "f0d3360606c1 7fc4672fdb74 2059ca1e9d54 4fbeb79f5ab7 228b73bd10f6 674db0a4ff79"
++#define DMSH_VK_ABI_COMPAT "f0d3360606c1 7fc4672fdb74 2059ca1e9d54 4fbeb79f5ab7 228b73bd10f6 674db0a4ff79 33cfc5a2bc13"
+ 
+ typedef struct { const char *abi; unsigned differs; } vka_abi_compat_row;
+ static const vka_abi_compat_row vka_abi_compat[] = {
+@@ -35,6 +35,9 @@ static const vka_abi_compat_row vka_abi_compat[] = {
+     // Before a319e773 (2026-11-07; Vulkan chains up to d64f157175fd): a pool table of 4096 entries, searched in 12 steps, and the page-hash write log.
+     // The table of 8192 entries is a superset (entries 0..4095 the same, the lookup hint in word 6 unread; entry 0's sink in words 6 and 7 still written); the log is not
+     {"674db0a4ff79", VKA_ABI_LOG_PAGES},
++    // Before the NVN2 push blocks (dmsh_abi.h DMSH_PUSH_BLOCKS, DMSH_NVN2_STAGE_BANK; Vulkan chains up to 4491c78fb6c0): the push bank was block 0 alone. The bank of six
++    // blocks is a superset (block 0 at the same bytes; a module of that ABI reads no byte past it, and none was built with a stage's own bank); every other convention is this host's
++    {"33cfc5a2bc13", 0},
+ };
+ enum { VKA_ABI_COMPAT_N = sizeof vka_abi_compat / sizeof vka_abi_compat[0] };
+ 
+diff --git a/dm/gfx/vk_android/vka_bind.c b/dm/gfx/vk_android/vka_bind.c
+index 9224efd..26b8329 100644
+--- a/dm/gfx/vk_android/vka_bind.c
++++ b/dm/gfx/vk_android/vka_bind.c
+@@ -16,8 +16,15 @@ uint64_t vka_c2_handle(const vka_bstate *s, int st, unsigned b) {
+     if (b >= DMSH_C2_SAMP && b < DMSH_C2_SAMP + DMSH_C2_ROW * DMSH_C2_SEP_SLOTS && !((b - DMSH_C2_SAMP) % DMSH_C2_ROW)) return s->samp[st][(b - DMSH_C2_SAMP) / DMSH_C2_ROW];
+     return 0;
+ }
++_Static_assert(DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE <= DMSH_DRV_SIZE, "the push bank fits a driver segment's scratch (vka_draw.c drv_seg)");
++// A word of a uniform slot the game bound, or of the bytes it pushed. The translator names a constant bank c[3 + reg], so the push bank (c[24], dmsh_abi.h DMSH_PUSH_BANK)
++// arrives as slot 21, past the 16 a game can bind: an NVN2 stage's buffer addresses and handles lie in its push block there (DMSH_PUSH_BLOCKS: Monster Hunter Stories 3
++// pushes its pixel stage's {address, size} entries into block 5 and compute's into block 1). The host holds those bytes itself, so no guest memory is read. Read as an
++// unbound uniform slot (0), every storage buffer the game reached that way was left unbound and the GPU never finished the game's first 3D frame
++#define VKA_PUSH_REG (DMSH_PUSH_BANK - 3)
+ static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, unsigned n, vka_read_fn rd, void *ctx) {
+     uint64_t v = 0;
++    if (reg == VKA_PUSH_REG) { if ((size_t)off + n <= sizeof s->push[0]) memcpy(&v, s->push[st == 5] + off, n); return v; }
+     if (reg < 0 || reg >= 16 || !s->ubo[st][reg].addr || !rd) return 0;
+     if (s->ubo[st][reg].size && off + n > s->ubo[st][reg].size) return 0;
+     if (!rd(ctx, s->ubo[st][reg].addr + off, &v, n)) return 0;
+@@ -166,9 +173,9 @@ static void c0_sample_rows(uint8_t *d, uint32_t samples) {
+     memcpy(d + DMSH_C0_SAMPLE_TABLE, pos[l], DMSH_C0_SAMPLE_BYTES); memcpy(d + DMSH_C0_SAMPLE_INFO, info, sizeof info);
+ }
+ 
+-size_t vka_drv_size(int bank) { return bank == DMSH_PUSH_BANK ? DMSH_PUSH_SIZE : DMSH_DRV_SIZE; }
++size_t vka_drv_size(int bank) { return bank == DMSH_PUSH_BANK ? (size_t)DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE : DMSH_DRV_SIZE; }
+ void vka_drv_fill(const vka_bstate *s, int st, int bank, int pool, uint8_t *d) {
+-    if (bank == DMSH_PUSH_BANK) { memcpy(d, s->push[st == 5], DMSH_PUSH_SIZE); return; }
++    if (bank == DMSH_PUSH_BANK) { memcpy(d, s->push[st == 5], sizeof s->push[0]); return; }   // every block: a stage reads block 0 and its own (dmsh_abi.h DMSH_PUSH_BLOCKS)
+     memset(d, 0, DMSH_DRV_SIZE);
+     if (bank == 0) {
+         int base = c0_ssbo_base(st);
+diff --git a/dm/gfx/vk_android/vka_bind.h b/dm/gfx/vk_android/vka_bind.h
+index 26b77da..5a59a37 100644
+--- a/dm/gfx/vk_android/vka_bind.h
++++ b/dm/gfx/vk_android/vka_bind.h
+@@ -16,7 +16,7 @@ typedef struct { uint64_t addr, size; } vka_range;
+ typedef struct {
+     vka_range ubo[VKA_NSTAGE][16], ssbo[VKA_NSTAGE][16];
+     uint64_t tex[VKA_NSTAGE][VKA_NTEX], samp[VKA_NSTAGE][128], img[VKA_NSTAGE][32];   // pool-local guest handles, including patched and deferred binds
+-    uint8_t push[2][DMSH_PUSH_SIZE];   // NVN2 pushed constants: graphics, compute
++    uint8_t push[2][DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE];   // NVN2 pushed constants: graphics, compute; the blocks one after the other (dmsh_abi.h DMSH_PUSH_BLOCKS)
+     int tex_base, samp_base;           // the executing queue's selected pools
+     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
+     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)
+@@ -65,7 +65,7 @@ extern int vka_texu_elem;
+ // device's dev_align refuses the draw. An UNKNOWN record refuses it too. *uses_pool is set when the shader reads set 1 (the texture or sampler pool)
+ int vka_walk(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
+              vka_res *out, int max, int *uses_pool, char *why, size_t whyn);
+-// Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, DMSH_PUSH_SIZE for the push bank.
++// Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, the DMSH_PUSH_BLOCKS blocks of DMSH_PUSH_SIZE bytes for the push bank.
+ // pool: the shader reads the pools (c2 then holds the handles without the pools' bases, as the game wrote them)
+ void vka_drv_fill(const vka_bstate *s, int nvn_stage, int bank, int pool, uint8_t *d);
+ size_t vka_drv_size(int bank);
+diff --git a/dm/gfx/vk_android/vka_draw.c b/dm/gfx/vk_android/vka_draw.c
+index 1482f23..989f336 100644
+--- a/dm/gfx/vk_android/vka_draw.c
++++ b/dm/gfx/vk_android/vka_draw.c
+@@ -180,7 +180,7 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
+     case OP_VP_SWIZZLE: nvn_apply_vp_swizzles(d->vp_sw, a); break;
+     case OP_BLEND_COLOR: memcpy(d->blend_color, ((const p_blend_color *)a)->rgba, 16); break;
+     case OP_ALPHA_REF: d->alpha_ref = ((const p_alpha_ref *)a)->ref; break;
+-    case OP_PUSH_CONST: { const p_push_const *b = a; if ((uint32_t)b->offset + b->size <= DMSH_PUSH_SIZE) { memcpy(d->b.push[b->compute ? 1 : 0] + b->offset, b->data, b->size); d->s_push = vka_stamp(); } break; }
++    case OP_PUSH_CONST: { const p_push_const *b = a; if ((size_t)b->offset + b->size <= sizeof d->b.push[0]) { memcpy(d->b.push[b->compute ? 1 : 0] + b->offset, b->data, b->size); d->s_push = vka_stamp(); } break; }   // offset: the block's base and the byte in it (hle_nvn.c push_const)
+     case OP_TF_BIND: { const p_tf_bind *b = a; if (b->index >= 0 && b->index < 4) d->tf[b->index] = *b; break; }   // kept for the captures (vka_tf.c)
+     case OP_TF_STATE: { const p_tf_state *b = a; d->tf_on = b->what == 0 || b->what == 3; break; }
+     case OP_PRIM_RESTART: d->restart = *(const p_prim_restart *)a; break;
+@@ -1254,7 +1254,7 @@ static int res_word(const vka_bstate *s, const vka_res *r, int n, int binding, i
+         if (r[i].binding != binding || word < 0) continue;
+         if (r[i].what == VKA_R_BUF) return (!r[i].size || (uint64_t)word * 4 + 4 <= r[i].size) && cpu_read(r[i].addr + (uint64_t)word * 4, v, 4);
+         if (r[i].what == VKA_R_DRV) {
+-            static uint8_t seg[DMSH_DRV_SIZE > DMSH_PUSH_SIZE ? DMSH_DRV_SIZE : DMSH_PUSH_SIZE];
++            static uint8_t seg[DMSH_DRV_SIZE];   // the push bank is no larger (vka_bind.c)
+             size_t sz = vka_drv_size(r[i].bank); if ((size_t)word * 4 + 4 > sz) return 0;
+             vka_drv_fill(s, 1, r[i].bank, 0, seg); memcpy(v, seg + (size_t)word * 4, 4); return 1;
+         }
+diff --git a/dm/host/tests/t_android_shlib.c b/dm/host/tests/t_android_shlib.c
+index dc14aa9..3392d6d 100644
+--- a/dm/host/tests/t_android_shlib.c
++++ b/dm/host/tests/t_android_shlib.c
+@@ -424,7 +424,25 @@ static void test_walk(void) {
+     memcpy(&w, d + DMSH_C2_IMG + 16, 4); CHECK(w == 13, "c2 image slot 2");
+     memcpy(&w, d + DMSH_C2_SAMP + 40, 4); CHECK(w == 11u << 20, "c2 sampler slot 5");
+     vka_drv_fill(&s, 1, 2, 1, d); memcpy(&w, d + DMSH_C2_TEX + 8, 4); CHECK(w == (7 | 3u << 20), "c2 of a pool reader holds the game's own IDs: %#x", w);
+-    s.push[0][4] = 0x5a; vka_drv_fill(&s, 0, DMSH_PUSH_BANK, 0, d); CHECK(d[4] == 0x5a && vka_drv_size(DMSH_PUSH_BANK) == DMSH_PUSH_SIZE, "push block");
++    // NVN2 push blocks: the push bank holds DMSH_PUSH_BLOCKS blocks one after the other (block 0 for every stage, block 1 + i for graphics stage i; compute has blocks 0 and 1)
++    s.push[0][4] = 0x5a; s.push[0][5 * DMSH_PUSH_SIZE + 0x10] = 0x77; s.push[1][DMSH_PUSH_SIZE + 8] = 0x66;
++    CHECK(vka_drv_size(DMSH_PUSH_BANK) == (size_t)DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE && vka_drv_size(DMSH_PUSH_BANK) <= DMSH_DRV_SIZE, "the push bank's size is every block's: %zu", vka_drv_size(DMSH_PUSH_BANK));
++    memset(d, 0xee, sizeof d); vka_drv_fill(&s, 0, DMSH_PUSH_BANK, 0, d); CHECK(d[4] == 0x5a && d[5 * DMSH_PUSH_SIZE + 0x10] == 0x77, "graphics push blocks 0 and 5: %#x %#x", d[4], d[5 * DMSH_PUSH_SIZE + 0x10]);
++    memset(d, 0xee, sizeof d); vka_drv_fill(&s, 5, DMSH_PUSH_BANK, 0, d); CHECK(d[DMSH_PUSH_SIZE + 8] == 0x66 && d[4] == 0, "compute push block 1: %#x %#x", d[DMSH_PUSH_SIZE + 8], d[4]);
++    {   // A storage buffer whose address the game pushed (Monster Hunter Stories 3: the pixel stage's entries in block 5, compute's in block 1): reg names the push bank
++        uint64_t pa = 0x7654300040ull, ca = 0x7654400080ull; memcpy(s.push[0] + 5 * DMSH_PUSH_SIZE + 0x20, &pa, 8); memcpy(s.push[1] + DMSH_PUSH_SIZE + 0x10, &ca, 8);
++        dmsh_vk_bind pb = {.kind = DMSH_VK_KIND_SBUF_UBO, .desc = 7, .binding = 258, .count = 1, .reg = DMSH_PUSH_BANK - 3, .off = 5 * DMSH_PUSH_SIZE + 0x20};
++        dmsh_vk_entry pe = {.stage = DMSH_VK_STAGE_FS, .bind_count = 1};
++        CHECK(vka_walk(&s, 1, &pe, &pb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_BUF && r[0].addr == pa, "storage buffer at an address pushed for the pixel stage: what %d addr %#llx", r[0].what, (unsigned long long)r[0].addr);
++        CHECK(vka_walk(&s, 1, &pe, &pb, 0, 64, NULL, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_BUF && r[0].addr == pa, "a pushed address needs no guest memory read");
++        pb.off = DMSH_PUSH_SIZE + 0x10;
++        CHECK(vka_walk(&s, 5, &pe, &pb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_BUF && r[0].addr == ca, "storage buffer at an address pushed for compute: what %d addr %#llx", r[0].what, (unsigned long long)r[0].addr);
++        pb.off = DMSH_PUSH_BLOCKS * DMSH_PUSH_SIZE - 4;   // a word that ends past the bank reads as nothing
++        CHECK(vka_walk(&s, 1, &pe, &pb, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_NULL, "a pushed word past the bank's end binds nothing: what %d", r[0].what);
++        uint32_t ph = 5 | 6u << 20; memcpy(s.push[0] + 5 * DMSH_PUSH_SIZE + 0x40, &ph, 4);   // a texture handle the game pushed
++        dmsh_vk_bind pt = {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 259, .count = 1, .reg = DMSH_PUSH_BANK - 3, .off = 5 * DMSH_PUSH_SIZE + 0x40, .skind = DMSH_VK_KIND_SAMP_UBO, .sreg = DMSH_PUSH_BANK - 3, .soff = 5 * DMSH_PUSH_SIZE + 0x40, .dim = 1};
++        CHECK(vka_walk(&s, 1, &pe, &pt, 0, 64, rd, NULL, r, 32, NULL, why, sizeof why) == 1 && r[0].what == VKA_R_TEX && r[0].tid == 105 && r[0].sid == 206, "texture handle in a push block: %d/%d", r[0].tid, r[0].sid);
++    }
+     static uint8_t sup[65536]; vka_support_fill(sup, sizeof sup); float one; memcpy(&one, sup + 192 + 16 * 72, 4); CHECK(one == 1.0f && sup[0] == 0, "support buffer");
+     CHECK(vka_vk_stage(1) == DMSH_VK_STAGE_FS && vka_vk_stage(2) == DMSH_VK_STAGE_GS && vka_nvn_stage(DMSH_VK_STAGE_TCS) == 3 && vka_nvn_stage(vka_vk_stage(4)) == 4, "stage maps");
+     CHECK(vka_vk_stage(6) == DMSH_VK_STAGE_TS && vka_vk_stage(7) == DMSH_VK_STAGE_MS && vka_nvn_stage(DMSH_VK_STAGE_TS) == 6 && vka_nvn_stage(DMSH_VK_STAGE_MS) == 7
+diff --git a/dm/gfx/tests/test_dmsh_nvn2_push_blocks.py b/dm/gfx/tests/test_dmsh_nvn2_push_blocks.py
+new file mode 100644
+index 0000000..2444526
+--- /dev/null
++++ b/dm/gfx/tests/test_dmsh_nvn2_push_blocks.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""NVN2 push blocks in the translator's jobs: compute's push block 1 (ctl +0xaa -> nvn2_cs[7]) and a graphics stage's own buffer bank (job stage_bank)."""
++import ast
++import os
++import struct
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++TOOLS = Path(__file__).resolve().parents[1] / 'tools'
++sys.path.insert(0, str(TOOLS))
++import dmsh_abi  # noqa: E402
++import dmsh_ampere  # noqa: E402
++
++EXIT = struct.pack('<QQ', 0x000000000000794d, 0x000fea0003800000)
++
++
++def _lift_job_for():
++    path = TOOLS / 'dmsh_build.py'
++    nodes = [n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'job_for']
++    scope = {
++        'struct': struct, 'os': os, 'dmsh_ampere': dmsh_ampere, 'abi': dmsh_abi,
++        'FACTS': {}, 'early_fragment_tests': lambda ctl, code: False,
++        'tf_layout': lambda key, ctl: None, 'vertex_ab': lambda key, code, ctl: None,
++        'unity_acescc_lut': lambda code: code,
++    }
++    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), scope)
++    return scope['job_for']
++
++
++def _nvn2_ctl(code_len, push0_words=0, push1_words=0):
++    ctl = bytearray(0xe0)
++    struct.pack_into('<II', ctl, 0, 0x98761234, 0xc9)
++    struct.pack_into('<III', ctl, 0x38, code_len, code_len, code_len)
++    ctl[0xa9] = push0_words
++    ctl[0xaa] = push1_words
++    return bytes(ctl)
++
++
++class PushBlockJobs(unittest.TestCase):
++    job_for = staticmethod(_lift_job_for())
++
++    def _job(self, stage, ctl):
++        with tempfile.TemporaryDirectory(prefix='job_push_') as d:
++            return self.job_for('k', f'{stage}_other.bin', bytes(0x38) + EXIT + ctl, d)[0]
++
++    def test_compute_gives_the_bytes_of_push_block_1(self):
++        # Monster Hunter Stories 3's compute shaders declare up to 60 words in push block 1 (ctl +0xaa); the translator maps the block to c[24] + 0x100 (AMapC0 layout[7])
++        job = self._job('cs', _nvn2_ctl(len(EXIT), push0_words=14, push1_words=60))
++        self.assertEqual(len(job['nvn2_cs']), 8)
++        self.assertEqual(job['nvn2_cs'][4], 14 * 4)
++        self.assertEqual(job['nvn2_cs'][7], 60 * 4)
++
++    def test_compute_without_push_block_1_gives_zero(self):
++        job = self._job('cs', _nvn2_ctl(len(EXIT), push0_words=1))
++        self.assertEqual(job['nvn2_cs'][7], 0)
++
++    def test_graphics_stages_name_their_buffer_bank(self):
++        # stage index: vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4 (InstEmitAmpere.cs AStageBlock); the bank is DMSH_NVN2_STAGE_BANK + index
++        self.assertEqual(dmsh_abi.NVN2_STAGE_BANK, 25)
++        for stage, bank in (('vs', 25), ('hs', 26), ('ms', 26), ('ds', 27), ('gs', 28), ('ps', 29)):
++            with self.subTest(stage=stage):
++                self.assertEqual(self._job(stage, _nvn2_ctl(len(EXIT))).get('stage_bank'), bank)
++
++    def test_compute_has_no_stage_bank(self):
++        self.assertNotIn('stage_bank', self._job('cs', _nvn2_ctl(len(EXIT))))
++
++    def test_nvn1_has_no_stage_bank(self):
++        ctl = bytearray(0x880)
++        struct.pack_into('<II', ctl, 0, 0x98761234, 1)
++        code = bytes(0x60)
++        struct.pack_into('<2I', ctl, 0x700, len(code), len(code))
++        with tempfile.TemporaryDirectory(prefix='job_push_') as d:
++            job = self.job_for('k', 'ps_other.bin', bytes(0x38) + code + bytes(ctl), d)[0]
++        self.assertNotIn('stage_bank', job)
++
++
++class PushBankAbi(unittest.TestCase):
++    def test_the_push_bank_holds_the_common_block_and_one_per_graphics_stage(self):
++        self.assertEqual(dmsh_abi.PUSH_BLOCKS, 6)
++        self.assertLessEqual(dmsh_abi.PUSH_BLOCKS * dmsh_abi.PUSH_SIZE, dmsh_abi.DRV_SIZE)
++
++
++if __name__ == '__main__':
++    unittest.main()
