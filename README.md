@@ -418,8 +418,8 @@ the scene uses plus the on-device shader layer:
   red line in the log.
 - Starting the game 39 times on the final build: 24 plain starts, none crashed; 15 starts with two `DM_PROBE`
   breakpoints, 3 crashed about 3.5 s in. See "Still open".
-- Going on from the creator ("Begin the adventure with this appearance?"): the GPU hangs about 15 s later. See
-  "Still open".
+- Going on from the creator ("Begin the adventure with this appearance?"), twice, the second time with the whole
+  shader library: the GPU hangs 16 to 22 s later. See "Still open".
 
 ![Edit Ranger with the whole patch](images/mhs3-edit-ranger.png)
 
@@ -428,7 +428,7 @@ undefined-behaviour sanitizer only (the address sanitizer does not start on this
 
 ### What was not checked
 
-- Anything past the character creator with the whole shader library (see "Still open").
+- Anything past the character creator: the game does not get there (see "Still open").
 - 4.3 on the device beyond "nothing breaks": in this scene the mesh draws it is for ask for 0 workgroups.
 - 4.4 with a pool above `maxBufferSize` (the overlapping-window path is covered by the host test only), on a device
   without sparse buffers (only the off switch was run), and on any driver but Turnip. Buffer textures and transform
@@ -459,13 +459,15 @@ split into one patch per change would help, say so and I will make it.
 Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 4 the character creator draws
 right at about 45 fps. The game does not get into the world yet.
 
-- **Past the character creator the GPU hangs.** After "Begin the adventure with this appearance?" the screen stays
-  black, and about 15 s later the device is lost (`vkWaitSemaphores -4`). The last breadcrumb the GPU passed is
-  before a dispatch of compute program `7ee317abf6c8a876`, the program of patch 3. Two seconds before that the log
-  names 32 shaders that are not in the library, and their dispatches are skipped: this test ran with a library of
-  the 7,370 shaders the scenes up to the creator use, plus the on-device shader layer. Whether the hang is only that
-  (the program looping over what a skipped dispatch should have written) is the next thing to test, with the whole
-  library.
+- **Past the character creator the GPU hangs.** After "Begin the adventure with this appearance?" the game saves,
+  starts a movie, and the first frame of the next scene loses the device (`vkWaitSemaphores -4`), 16 and 22 s after
+  the confirm in two runs. Both times the last breadcrumb the GPU passed is before a dispatch of compute program
+  `7ee317abf6c8a876`, the program of patch 3, in a submission of 169 draws. The first run used a library of the
+  7,370 shaders the earlier scenes use, and 32 shaders were reported missing; the second used the whole library
+  (45,858 of 45,863 shaders), nothing was missing, and it hung the same way. So missing shaders are not the cause.
+  What the two runs share: one to two seconds before the hang the game makes two more sparse virtual pools (the
+  log goes from 2 pools with a GPU side to 4, 2.6 GiB mapped). I have not yet looked at what the program reads in
+  that frame, or run the scene with the pools' GPU side off (`DM_VK_VPOOL_GPU=0`); those are the next two tests.
 - **A crash at start-up, in some starts.** `CRASH sig=11 addr=0x88 pc=main+0xe8f980`, about 3.5 s after the game
   starts. Seen in 2 of 20 starts of an earlier build of patch 4, in 0 of 24 plain starts of the final build, and in
   3 of 15 starts of the final build with `DM_PROBE=main:e8f808,main:5c03a78`. It is a race in the game's own
