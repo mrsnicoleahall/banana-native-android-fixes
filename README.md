@@ -17,6 +17,8 @@ Base: the `android` branch at commit `1c702fc` (23 December 2026).
 | 4 | [`0004-mhs3-character-creator.patch`](patches/0004-mhs3-character-creator.patch) | Seven changes in one patch. Monster Hunter Stories 3: the character creator draws its characters, with faces and hair, a clean picture and 45 fps (sparse virtual pools on the GPU, NVN2 early fragment tests, 64-bit image max / min, mesh read-back and primitive ID, the GSR2 stand-in's exposure, two slow shaders on Turnip) | Yes |
 | 5 | [`0005-compute-workgroup-fair-scheduling.patch`](patches/0005-compute-workgroup-fair-scheduling.patch) | Compute workgroups that wait on each other are not scheduled fairly on Turnip. Monster Hunter Stories 3: the GPU hangs when the world loads | Yes |
 | 6 | [`0006-pixel-shader-warp-dedup-one-lane.patch`](patches/0006-pixel-shader-warp-dedup-one-lane.patch) | Pixel shaders that dedup their work per warp run slowly on Turnip. Monster Hunter Stories 3: the opening and the first field are slow | Yes |
+| 7 | [`0007-warp-rules-compute-and-quad.patch`](patches/0007-warp-rules-compute-and-quad.patch) | More shaders that work per warp run slowly on Turnip (compute reductions, pixel shaders that test their warp), and patch 6's shaders lost their quad reads. Monster Hunter Stories 3: the first field at 13.5 fps | Yes |
+| 8 | [`0008-pool-reads-nonuniform.patch`](patches/0008-pool-reads-nonuniform.patch) | Pool reads at a per-pixel ID carry no `NonUniform` decoration. Monster Hunter Stories 3: rows of small blinking blocks on the ground | Yes |
 
 ## 1. Compute shaders lose their image handles on Android
 
@@ -680,26 +682,302 @@ It needs patches 1 to 5 first. It is host code, a test and docs only: rebuild th
 - The better fix would keep the quad reads: run the dedup as one invocation and turn the helper's reads at lanes
   ^ 1, ^ 2 and ^ 3 into quad swaps, which the Adreno has natively. It is more than swapping one instruction: the
   shaders also use the lane's place in its quad (`lane & 3`) for the sign of a difference, and the one-invocation
-  rewrite makes the lane 0. I have not written it.
+  rewrite makes the lane 0. I have not written it. (Patch 7 does it: section 7.)
 - What is left of the field's 73 ms: the compute dispatches (33 ms, the largest step 6.5 ms for about 195
   dispatches of `16a59c2a7337be50`), a pass of 24 draws at 12.4 ms whose pixel shaders (`234151a05453948e`,
   `d919cb3011bb396b`) have no subgroup operations, and 9 ms in steps with nothing recorded. I have not looked into
-  any of the three.
+  any of the three. (Section 7 does, and corrects this: the pass's pixel shaders do have subgroup operations. I had
+  looked up the wrong shaders.)
+
+## 7. Monster Hunter Stories 3: the first field at 17 fps (more shaders that work per warp, and the quad reads kept)
+
+### Symptom
+
+With patches 1 to 6 the game stands at 13.5 fps at the start of its first field. The GPU is busy 72.8 ms a frame
+there: 33.6 ms in compute dispatches, 29.5 ms in render passes and 9.0 ms in steps with nothing recorded. The two
+largest single costs are about 195 dispatches a frame of one compute shader (`16a59c2a7337be50`, 6 ms) and one
+632x356 render pass at 12.4 ms: the draws that the game's mesh shaders make. And patch 6 left a known limit: its 498
+pixel shaders lost their reads across the quad.
+
+### Cause
+
+Three things, all about shaders written for 32-lane warps.
+
+1. **Compute shaders that reduce per warp.** RE Engine's culling and binning compute shaders group a warp's lanes by
+   key, OR each group's bits together through one constant-lane shuffle for each of the warp's 32 lanes, and let the
+   group's leader do one atomic. `16a59c2a7337be50` has 257 `OpGroupNonUniformShuffle`, 24 ballots and 4 atomics.
+   Turnip has no shuffle instruction, so compute shaders there take the library's second module, where every shuffle
+   is a write, a barrier and a read of workgroup memory (upstream's `DM_VK_SHUFFLE_LDS`). That is a good trade for a
+   few shuffles and a bad one for hundreds. The game has 1,182 such shaders among its 8,621 compute shaders.
+2. **Pixel shaders that test their warp.** The pixel shaders of the 12.4 ms pass test whether their whole warp holds
+   one value before a write: ballots, the leader's lane from the ballot, and the leader's value read by one shuffle
+   at that computed lane. Pinned to 64 lanes on Turnip, that one shuffle is a loop of rotates in every fragment.
+   `f320bd51175c4096` is one of them (2 shuffles, 6 ballots). 5,380 of the game's 26,555 pixel shaders have a
+   shuffle beside a ballot and fewer than 32 shuffles. Section 6 said the shaders of this pass have no subgroup
+   operations. That was wrong: the profiler lists a mesh draw's pixel shader under a key of the mesh emulation, and
+   I looked up the wrong shaders.
+3. **The quad reads.** The one-invocation rewrite that patches 4 and 6 use makes every subgroup read return the
+   fragment's own value, the reads of its three quad neighbours included, so a difference across the quad came out
+   0.
+
+### Fix
+
+General, in the Android host, on Turnip. No shader library is rebuilt: only modules change, when they are created.
+
+- **Compute** (`DM_VK_CS_DEDUP_ONE_LANE`: 1 on Turnip, 0 elsewhere). A compute shader whose base module has 32 or
+  more `OpGroupNonUniformShuffle`, a ballot and an atomic (`vka_spv_cs_warp_dedup` in `vka_spvpatch.c`) takes its
+  base module with its subgroup operations run as one invocation (`vka_spv_subgroup_single`, unchanged). The
+  reduction only saves atomics: as one invocation each lane does its own, and the union is the same. A task or mesh
+  shader is never taken, nor a compute shader without an atomic. One that also waits on other workgroups keeps
+  patch 5's fair scheduling.
+- **Pixel, the rule** (`DM_VK_PS_DEDUP_ONE_LANE`, as in patch 6). `vka_spv_ps_warp_dedup` now also takes a pixel
+  shader with a shuffle beside a ballot. One that shuffles and takes no ballot (a plain derivative exchange: 11,675
+  of the game's) is not taken.
+- **Pixel, the rewrite** (`DM_VK_PS_DEDUP_QUAD`: 1 by default; 0 gives patch 6's form). The rule's shaders are now
+  rewritten as a subgroup of the fragment's own 2x2 quad (`vka_spv_subgroup_quad`, new): the lane reads `lane & 3`,
+  a ballot is the predicate's bit at that index, a read through the translator's derivative helper becomes
+  `OpGroupNonUniformQuadBroadcast` at its index, and every other shuffle returns the fragment's own value. So the
+  work across the warp runs for a warp of one, and the derivatives read the real neighbours, helper invocations
+  included. Upstream already reads in-quad shuffles this way in every pixel shader (`vka_spv_quad_shuffle`), so that
+  a lane's low two bits are its place in the quad is not a new assumption. A module the rewrite refuses (it reads the
+  subgroup's size, a subgroup mask or its subgroup's number, or hands the lane input to a function) takes the
+  one-invocation form: 19 of the game's 5,878.
+
+This lifts the limit that section 6 named: the 498 shaders of patch 6 keep their quad reads too (493 of them have
+some).
+
+### What was checked
+
+- Three host tests, each written first and seen failing: `t_android_spv_cs_dedup.c` (new: compute shaders with 32,
+  33 and 257 shuffles beside ballots and atomics are found; ones with 31, 2 and 0 shuffles, without a ballot or
+  without an atomic, and the same module under a pixel, vertex or mesh entry point are not),
+  `t_android_spv_subgroup_quad.c` (new: the rewrite and each refusal), and `t_android_spv_ps_dedup.c` (the widened
+  rule). The modules they build pass `spirv-val`.
+- The functions over the game's own library on the Mac. Compute: the rule finds 1,182 of 8,621 (1,184 have 32 or
+  more shuffles, two of them no atomic); the rewrite takes all of them, and the 316 results I validated pass
+  `spirv-val`. Pixel: the rule finds 5,878 of 26,555 (the 498 and 5,380 more); 5,859 are rewritten as a quad
+  subgroup and 19 refused; 4,451 get quad reads; the 947 results I validated pass `spirv-val`. Persona 3 Reload's
+  prebuilt library: 4 of 1,026 pixel shaders and 48 of 802 compute shaders, all rewritten, all valid.
+- On the device (AYN Thor Max, Adreno 740, Turnip 27.0.0-R2, the whole shader library), standing at the start of the
+  first field without touching the stick. The first column is the patch 6 build; the other three are one build of
+  this patch with one switch changed. All four drew the same frame (195 dispatches of `16a59c2a7337be50`).
+
+  | | Patch 6 build | `DM_VK_CS_DEDUP_ONE_LANE=0` | Default | `DM_VK_PS_DEDUP_QUAD=0` |
+  |---|---|---|---|---|
+  | Frame rate, 15 s averages | 13.5 | 15.4 to 15.5 | 16.9 to 17.0 | 16.9 to 17.3 |
+  | GPU time a frame, median | 72.8 ms | 63.3 ms | 57.6 ms | 57.2 ms |
+  | of it render passes | 29.5 ms | 21.4 ms | 21.1 ms | 20.7 ms |
+  | of those the mesh draws' pass | 12.4 ms | 6.7 ms | 6.7 ms | 6.6 ms |
+  | of it compute dispatches | 33.6 ms | 32.6 ms | 27.4 ms | 27.1 ms |
+  | of those the `16a59c2a7337be50` step | 6.5 ms | 6.1 ms | 3.4 ms | 3.4 ms |
+
+  So the pixel rule gives 13.5 to 15.5 fps, the compute rule 15.5 to 17.0, and the quad form costs nothing that
+  shows. The G-buffer pass of patch 6 (29 draws) takes 2.4 ms in the quad form and 2.2 ms as one invocation.
+- The world loaded in each of the 7 starts of this patch's builds that I took through the creator, and there was no
+  crash line and no "isn't responding" box in any of them. Two of them logged one red line 220 s in, with the game
+  going on ("Still open" has it).
+- Persona 3 Reload on the build with patches 7 and 8 (4 of its pixel shaders and 48 of its compute shaders are
+  under the rules; the log shows both rewrites): it starts, plays its opening at 59 fps and loads a save, and the
+  first room looks as before at 33.0 fps with the GPU busy 29.6 ms a frame (31.9 fps and 30.6 ms in the same room
+  on the patch 4 build). Extract: [`logs/persona3-patch8.txt`](logs/persona3-patch8.txt).
+- Edit Ranger on the build with patches 7 and 8: 42.5 to 42.7 fps with the GPU busy 22.6 ms a frame (38 fps and
+  25.6 ms on the patch 6 build). I did not separate which of the two patches gives that.
+- Extracts of the three field logs are in [`logs/`](logs/): `mhs3-first-field-patch7.txt`,
+  `mhs3-first-field-patch7-compute-rule-off.txt` and `mhs3-first-field-patch7-quad-off.txt`.
+- `test_docs`, `test_env_switches`, `test_advanced_settings`, `test_android_advanced`, `test_subgroup_one_lane`,
+  `test_game_profile` (101 tests) and the neighbouring host tests pass. The host C tests ran without the address
+  sanitizer, as before.
+
+A picture of the field on this build: [`images/mhs3-first-field-patch7.png`](images/mhs3-first-field-patch7.png).
+It is linked and not shown here because it is from the start of the game.
+
+### What was not checked
+
+- What the kept quad reads change in the picture. The captures with the quad form and without it look the same at
+  1000 pixels wide, standing still.
+- Motion. Every measurement and capture is of the ranger standing at the field's start.
+- Play beyond the first steps in the field. Each run stopped there and its save was deleted.
+- Any other game with such shaders beyond that one start of Persona 3 Reload, any GPU but the Adreno 740, and
+  Qualcomm's driver (both rules are off there).
+- A long session.
+
+### Applying it
+
+```bash
+git apply patches/0007-warp-rules-compute-and-quad.patch
+```
+
+It needs patches 1 to 6 first. It is host code, tests and docs only: rebuild the app, nothing else. The first start
+after it prepares the changed shaders again.
+
+### For the maintainers
+
+- Both rules key on instruction counts in the module. The translator knows a per-warp reduction, a warp-uniform test
+  and a derivative exchange when it emits them, and could flag the shader at build time instead.
+- The compute rule is only right where the reduction's atomic gives the same result done once per lane (an OR into
+  shared memory). I read that in the shaders I looked at and did not prove it for all 1,182; the picture and the
+  dispatch counts are the same with the rule and without it. A compute shader that counts with its atomic (an
+  allocator: one `OpAtomicIAdd` for the warp's leader) would allocate once per lane instead. I did not sort the
+  1,182 by what their atomics do.
+- What is left of the field's 57.6 ms, largest first: the mesh draws' pass (6.7 ms) and the step that drains the
+  mesh batch before it (6.1 ms, recorded under "nothing recorded": the full barrier after the batch's dispatches),
+  a step of 274 small dispatches with `c6acc40e48366c6d` first among them (3.5 ms; that shader has no subgroup
+  operations), the `16a59c2a7337be50` step (3.4 ms),
+  `c9946eed657d40bd` (3.0 ms: 920 workgroups of 16x16, one shuffle, 12 ballots, an allocating atomic: not under the
+  rule), a G-buffer pass of 178 draws (2.9 ms) and `6d39d8e056ca5c4c` (2.8 ms, under the rule with no gain). About
+  900 dispatches a frame in all.
+
+## 8. Monster Hunter Stories 3: the blinking blocks on the ground (pool reads at a per-pixel ID need NonUniform)
+
+### Symptom
+
+With patches 1 to 7, rows of small dark blocks sit along the edges where two materials of the ground meet (snow
+against grass, the edge of a shadow), and they blink while the camera and the scene stand still. Each is about 8
+pixels of the 632x356 render target wide and 4 to 8 high, one every 16 pixels. The rest of the picture is right.
+"Still open" has listed them since patch 6. The same strip of ground before and after this patch, three times
+enlarged:
+
+![The same strip of ground before and after patch 8](images/mhs3-ground-blocks-patch8-before-after.png)
+
+### Cause
+
+A pool read indexes two descriptor arrays: the texture pool (set 1, binding 0, 1,048,576 sampled images) and the
+sampler pool (binding 1, 4,096 samplers), with the texture ID and the sampler ID of a handle. This game draws many
+materials with one draw, so its shaders work the handle out per pixel: the material shaders load it from a storage
+buffer at an index that comes from a pixel input (`0054d0cc6c72ea3b` is one), and others pick between two handles
+with an `OpSelect` (`f320bd51175c4096`).
+
+Vulkan lets a driver take a descriptor array's index as the same for every invocation it runs together, unless the
+access is decorated `NonUniform`. The library's modules have no such decoration on their pool reads. Your
+`docs/reference/shaders.md` names that as an open point under "Arrays of 8,192 handles in a uniform buffer". Adreno
+shades fragments in waves of 8x8 pixels. A wave that straddled two materials sampled one pixel's texture for all of
+its pixels, and which pixel changed with the frame's jitter. It is the same cause, in another descriptor array, as
+the dark 8x8 blocks that `dm/games/0100F7E00C70E000/README.md` describes for a shadow-map array.
+
+Before finding this I ruled out the per-warp rules (the blocks stay with each of `DM_VK_PS_DEDUP_ONE_LANE`,
+`DM_VK_CS_DEDUP_ONE_LANE` and `DM_VK_PS_DEDUP_QUAD` at 0), the one compute shader of 16x16 workgroups that works in
+tiles of that size (`c9946eed657d40bd`, run as one-invocation subgroups) and dispatch order (a full barrier after
+every dispatch, `DM_VK_DISPATCH_ORDER=1`, set live in the field).
+
+### Fix
+
+General, in the Android host. No shader library is rebuilt: modules change when they are created
+(`vka_shader.c` `lib_words`).
+
+- `vka_spv_pool_nonuniform` (`vka_spvpatch.c`, new) decorates every pool read whose ID is not a constant and not
+  computed from constants and uniform-block values: the access chain, the handle loaded through it, and the
+  `OpSampledImage` or `OpImage` made of it. It declares `ShaderNonUniform`, `SampledImageArrayNonUniformIndexing`
+  and `SPV_EXT_descriptor_indexing`. Every stage.
+- It needs `shaderSampledImageArrayNonUniformIndexing`. A device without it keeps its modules and says so once in
+  the log.
+- `DM_VK_POOL_NONUNIFORM` (restart; default 1): 0 leaves the modules as built.
+- It is the rewrite your compute loader already gives the c2 handle arrays of set 0
+  (`vka_spv_sampled_nonuniform`). I moved that function's body into one shared helper that takes the set and the
+  bindings, so both use it.
+- One change reaches your set 0 path: the test for "this index is uniform" now also follows a select, comparisons,
+  logic and a `GLSL.std.450` function of constants and uniform values. The translator clamps a pool ID with `UMin`,
+  and without this every clamped uniform ID would count as per-pixel. So a set 0 index that is a `UMin` or a select
+  of uniform values is no longer decorated. `t_android_spvpatch` passes unchanged.
+
+### What was checked
+
+- `t_android_spv_pool_nonuniform.c` (new), written first and seen failing against a stub that returns NULL (5
+  failures), then passing. Decorated: a per-pixel ID, a per-pixel select of two handles, a per-pixel sampler ID
+  alone (the texture side stays undecorated). Left alone: a constant, a uniform-block word, that word masked and
+  clamped, a select on a uniform condition, and arrays in another set or at other bindings. A second pass over a
+  rewritten module changes nothing. A truncated or malformed module returns NULL. The modules pass `spirv-val`.
+- The function over the game's own library on the Mac (45,858 shaders, base modules). It rewrites 14,588 of them:
+  11,054 of the 11,057 pixel shaders with a dynamic pool read, 1,874 of 1,925 compute, 1,459 of 1,464 vertex, all
+  173 mesh, 27 tessellation evaluation and 1 geometry. In the pixel shaders that is 671,776 decorations on 319,918
+  access chains. I ran 584 of the rewritten modules through `spirv-val`: none that was valid before is invalid
+  after (11 are rejected before the rewrite too). Persona 3 Reload's prebuilt library: 74 compute shaders
+  rewritten (798 decorations on 318 chains), no pixel or vertex shader; the 15 I validated pass.
+- On the device (AYN Thor Max, Adreno 740, Turnip 27.0.0-R2), standing at the start of the first field without
+  touching the stick, 16 captures one second apart, the patch 7 build against this one:
+
+  | | Patch 7 build | Patch 8 build |
+  |---|---|---|
+  | Rows of blocks along the snow and shadow edges | there, blinking | gone |
+  | Pixels that flip by more than 30, three times or more | 0.7 % | 0.3 % |
+  | The same, six times or more | 0.1 % | 0.0 % |
+  | Lower half of the picture, outside the character's column: worst of 14 regions | 2.9 % | 0.0 % |
+  | Frame rate, 15 s averages | 16.9 to 17.0 | 17.0 to 17.2 |
+  | GPU time a frame, median | 57.6 ms | 57.1 ms (29 frames, 54.6 to 59.3) |
+
+  What still flips on the new build is the character's own idle animation (4.0 % and 2.1 % of the two regions it
+  stands in; 3.9 % and 2.3 % before) and leaves in the tree tops (0.7 % and 0.4 %).
+- So the decoration costs nothing that shows on Turnip, though nearly every shader with a pool read gets it. I read
+  why in Mesa's source: ir3 puts a non-uniform flag on the sample instruction (`IR3_INSTR_NONUNIF`) rather than
+  looping, and drops the flag where it can prove the index uniform.
+- Start-up: the first start after the change compiles every pipeline again, since every module's bytes change. The
+  boot hold for the 982 pipelines of the prewarm list took 254 s on the first start, 22 s on the second and under a
+  second from the third.
+- Persona 3 Reload on this build: it starts, loads a save, and its first room looks as before at 33.0 fps (section
+  7 has the numbers). Edit Ranger: 42.5 to 42.7 fps.
+- No crash line and no "isn't responding" box in the starts of this build. The field run logged the red line that
+  "Still open" describes.
+- `test_docs`, `test_env_switches`, `test_advanced_settings`, `test_android_advanced`, `test_subgroup_one_lane` and
+  `test_game_profile` (101 tests), `docs_symptoms.py --check`, and the neighbouring host tests
+  (`t_android_spvpatch`, `t_android_spv_ps_dedup`, `t_android_spv_cs_dedup`, `t_android_spv_subgroup_quad`,
+  `t_android_cs_fair`, `t_android_kill_demote`) pass. I built the host tests with the undefined-behaviour sanitizer
+  only: with the address sanitizer the test binary hangs at its `spirv-val` call on my Mac, so the Makefile's own
+  rule has not run here.
+- Extract of the field log: [`logs/mhs3-first-field-patch8.txt`](logs/mhs3-first-field-patch8.txt).
+
+A picture of the whole field on this build:
+[`images/mhs3-first-field-patch8.png`](images/mhs3-first-field-patch8.png). It is linked and not shown here because
+it is from the start of the game.
+
+### What was not checked
+
+- Motion. Every capture is of the ranger standing at the field's start.
+- Qualcomm's driver, where the decoration may cost something, and a device without the feature.
+- Any game but these two, any GPU but the Adreno 740, and a long session.
+- Vertex, compute and mesh shaders one by one: I looked at the picture and at pixel shaders. Their pool reads get
+  the same decoration and nothing changed that I could see.
+
+### Applying it
+
+```bash
+git apply patches/0008-pool-reads-nonuniform.patch
+```
+
+It needs patches 1 to 7 first. It is host code, a test and docs only: rebuild the app, nothing else. Expect the
+first start to sit at its shader hold for a few minutes.
+
+### For the maintainers
+
+- This closes the open point in `docs/reference/shaders.md`, and the patch edits the two "Open" lines that name it
+  ("Arrays of 8,192 handles in a uniform buffer" and the entry on shaders over the binding range). The pool base
+  point in the first of them is untouched.
+- The rewrite decorates everything it cannot show to be uniform. That is the safe side, and free on Turnip. On a
+  driver where `NonUniform` costs, the translator could mark the IDs that really differ per invocation at build
+  time instead, since it knows where each handle comes from.
+- The decoration could go into the library build instead of the loader. I kept it in the loader so that no library
+  has to be rebuilt and a switch can turn it off.
 
 ## Still open on Monster Hunter Stories 3
 
-Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 6 the character creator draws
-right, the world loads, the opening plays and the first field can be walked in. It is too slow to play: 13.5 fps
-standing at the field's start. I have not gone further than a few steps there.
+Not fixed here, so nobody takes these patches for "the game works". With patches 1 to 8 the character creator draws
+right, the world loads, the opening plays, and the first field draws right and can be walked in. It is too slow to
+play: 17 fps standing at the field's start. I have not gone further than a few steps there.
 
-- **The field is slow.** 13.5 fps standing at its start, with the GPU busy 73 ms a frame: 33 ms in compute
-  dispatches, 30 ms in render passes (12.4 ms of it one pass of 24 draws whose pixel shaders have no subgroup
-  operations) and 9 ms in steps with nothing recorded. None of the three looked into. The opening runs at 21 to 28
-  fps in its second minute; I skipped the rest of it.
-- **The quad reads of the dedup shaders are lost** (section 6, and 4.7 before it): a difference across the quad comes
-  out 0 in those 498 pixel shaders. No change seen in the captures I compared.
-- **A row of small dark squares on the ground** near the start of the first field, with patch 6's rule on and off.
-  Not looked into.
+- **The field is slow.** 17 fps standing at its start, with the GPU busy 57 ms a frame: 27 ms in compute
+  dispatches (about 900 a frame), 21 ms in render passes and 8 ms in steps with nothing recorded. 30 fps would need
+  about 33 ms. The largest steps in the patch 8 run: the mesh draws' pass (6.9 ms) and the step that drains the mesh
+  batch before it (6.2 ms), a step of 274 small dispatches with `c6acc40e48366c6d` first among them (3.5 ms), the
+  `16a59c2a7337be50` step (3.3 ms for 195 dispatches), `c9946eed657d40bd` (3.0 ms), `6d39d8e056ca5c4c` (2.9 ms) and
+  a G-buffer pass of 178 draws (2.8 ms). The GPU was at its top clock there (680 MHz, 99 % busy), so it is the
+  work, not the governor. The game renders at 632x356. The opening runs at 21 to 28 fps in its second minute; I
+  skipped the rest of it.
+- **Motion is unverified.** Every measurement and capture is of the ranger standing still.
+- **The picture brightens over the first seconds in the field.** Its mean brightness goes from about 105 to 118 (of
+  255) over the first 8 seconds after arriving, with patch 8 and without it. I do not know whether that is the
+  game's own exposure settling or a fault.
+- **A red line about the virtual pools, in some runs.** `vk: virtual pools: the unbind of 1744 pages before their
+  memory is freed was not seen done (a GPU hang, or the wait ran out)`, once in a run, during the opening (219 s
+  into the run in the two I timed), and the game goes on. It is in 3 of the 8 field runs of the patch 7 and 8
+  builds and in some runs of earlier builds. Not looked into.
 - **A crash at start-up, in some starts.** `CRASH sig=11 addr=0x88 pc=main+0xe8f980`, about 3.5 s after the game
   starts. Seen in 2 of 20 starts of an earlier build of patch 4, in 0 of 24 plain starts of the final build, and in
   3 of 15 starts of the final build with `DM_PROBE=main:e8f808,main:5c03a78`. It is a race in the game's own
@@ -712,10 +990,11 @@ standing at the field's start. I have not gone further than a few steps there.
   other) and the host's parallel threads do not; `docs/reference/threads.md` ("Same-core wake handoffs") covers that
   for a higher-priority peer, not for equal priorities. That is a guess from 15 starts, not a finding, and there is
   no fix. The crash was not seen with the virtual pools' GPU side off (0 of 7 starts), which may only be timing.
-  Not seen in the 5 starts of the patch 5 builds or the 4 of the patch 6 builds either, which says little.
-- The character creator runs below 60 fps. Edit Ranger's main view read 38 fps in the runs for patch 6 (GPU frames
-  of 25.6 ms, the same with each of `DM_VK_CS_FAIR` and `DM_VK_PS_DEDUP_ONE_LANE` on and off); section 4 has 44.5 to
-  45.1 for the patch 4 build, and I have not found out what differs.
+  Not seen in the 5 starts of the patch 5 builds or the 4 of the patch 6 builds either, nor in the logs I kept of
+  the patch 7 and 8 builds (about 20 starts), which says little.
+- The character creator runs below 60 fps. Edit Ranger's main view reads 42.5 to 42.7 fps on the patch 8 build (GPU
+  frames of 22.6 ms); it read 38 on the patch 6 build and 44.5 to 45.1 on the patch 4 build, and I have not found
+  out what differed.
 - 5 shaders do not translate: 3 mesh programs (stage memory mode `0xb800`) and 2 pixel shaders (Ampere `cbc`).
 - Seen in the logs and not looked into: a storage buffer bound at an address that is not guest memory
   (`0x3f8000003f800000`, two floats where an address should be; pixel shader `10bfddef4f9dbcc3`), a compute shader

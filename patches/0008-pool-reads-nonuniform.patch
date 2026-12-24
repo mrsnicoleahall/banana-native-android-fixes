@@ -1,0 +1,429 @@
+diff --git a/dm/gfx/vk_android/vka_spvpatch.c b/dm/gfx/vk_android/vka_spvpatch.c
+index ffc6e7d..58e4302 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.c
++++ b/dm/gfx/vk_android/vka_spvpatch.c
+@@ -1663,13 +1663,23 @@ uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *ch
+     if (!good) { free(o.w); snprintf(err, errn, "out of memory"); return NULL; }
+     *changed = 1; *out_nw = o.n; return o.w;
+ }
++// 1 = an instruction without side effects whose operands from word `first` on are all ids, so that its result is the same for every invocation when each of them is
++// a constant or a value of a uniform block: conversions, arithmetic, comparisons, logic, select, bit operations and the making of a composite
++static int nonuniform_pure_op(unsigned op, unsigned *first) {
++    enum { OpConvertFToU = 109, OpConvertUToF = 112, OpUConvert = 113, OpFConvert = 115, OpSNegate = 126, OpSMulExtended = 152, OpAny = 154, OpFUnordGreaterThanEqual = 191,
++           OpShiftRightLogical = 194, OpBitCount = 205 };
++    *first = 3;
++    return (op >= OpConvertFToU && op <= OpConvertUToF) || (op >= OpUConvert && op <= OpFConvert) || op == OpBitcast || (op >= OpSNegate && op <= OpSMulExtended) ||
++           (op >= OpAny && op <= OpFUnordGreaterThanEqual) || (op >= OpShiftRightLogical && op <= OpBitCount) || op == OpCompositeConstruct;
++}
+ // NVN's indexed texture handles can differ across lanes. Mark the resource operands, including an OpImage or a sampled image
+-// made from them, so the Vulkan compiler keeps that distinction. Constant and provably uniform indices need no decoration.
+-uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw) {
++// made from them, so the Vulkan compiler keeps that distinction. Constant and provably uniform indices need no decoration: an index is uniform when it is computed,
++// without side effects, from constants and from values loaded out of a uniform block or the push constants (the translator's pool read: the handle word masked or
++// shifted, clamped with UMin; a select of two such handles on such a condition). The arrays are those of set `set` at the bindings of binding_bits.
++static uint32_t *spv_array_nonuniform(const uint32_t *w, size_t nw, uint32_t set, uint64_t binding_bits, size_t *out_nw) {
+     enum { OpExtension = 10, OpCapability = 17, CapShaderNonUniform = 5301, CapSampledNonUniform = 5307, DecNonUniform = 5300 };
+     enum { Set0 = 1, Binding = 2, Constant = 4, Array = 8, Varying = 16, Decorated = 32, UniformPtr = 64, UniformValue = 128, UniformBlock = 256 };
+-    enum { SCUniform = 2, SCPushConstant = 9, DecBlock = 2, OpCompositeExtract = 81,
+-           OpIAdd = 128, OpISub = 130, OpIMul = 132, OpShiftRightLogical = 194, OpBitwiseAnd = 199 };
++    enum { SCUniform = 2, SCPushConstant = 9, DecBlock = 2, OpCompositeExtract = 81 };
+     *out_nw = 0;
+     if (!binding_bits || nw < 5 || w[0] != 0x07230203 || w[3] > nw * 4) return NULL;
+     uint32_t bound = w[3];
+@@ -1694,10 +1704,11 @@ uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t bind
+             if (op == OpDecorate && len >= 3 && x[1] < bound) {
+                 if (x[2] == DecNonUniform) ids[x[1]] |= Decorated;
+                 if (x[2] == DecBlock) ids[x[1]] |= UniformBlock;
+-                if (len == 4 && x[2] == DecDescriptorSet && x[3] == 0) ids[x[1]] |= Set0;
++                if (len == 4 && x[2] == DecDescriptorSet && x[3] == set) ids[x[1]] |= Set0;
+                 if (len == 4 && x[2] == DecBinding && x[3] < 64 && (binding_bits >> x[3] & 1)) ids[x[1]] |= Binding;
+             }
+-        } else if ((op == OpConstant || op == OpConstantNull || op == OpSpecConstant) && len >= 3 && x[2] < bound) {
++        } else if ((op == OpConstant || op == OpConstantNull || op == OpSpecConstant || op == OpConstantTrue || op == OpConstantFalse || op == OpConstantComposite) &&
++                   len >= 3 && x[2] < bound) {
+             ids[x[2]] |= Constant;
+         } else if (op == OpTypePointer && len == 4 && x[1] < bound && x[3] < bound) {
+             // Uniform with BufferBlock is legacy storage-buffer syntax and can be written.
+@@ -1718,11 +1729,13 @@ uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t bind
+                      ((ids[x[3]] & Varying) || (op == OpSampledImage && len == 5 && x[4] < bound && (ids[x[4]] & Varying)))) ids[x[2]] |= Varying;
+             if (op == OpLoad && (ids[x[3]] & UniformPtr)) ids[x[2]] |= UniformValue;
+             if (op == OpCopyObject) ids[x[2]] |= ids[x[3]] & (Constant | UniformPtr | UniformValue);
+-            if ((op == OpBitcast || op == OpCompositeExtract) && (ids[x[3]] & (Constant | UniformValue))) ids[x[2]] |= UniformValue;
+-            if (len == 5 && (op == OpIAdd || op == OpISub || op == OpIMul ||
+-                             (op >= OpShiftRightLogical && op <= OpBitwiseAnd)) &&
+-                x[4] < bound && (ids[x[3]] & (Constant | UniformValue)) && (ids[x[4]] & (Constant | UniformValue)))
+-                ids[x[2]] |= UniformValue;
++            if (op == OpCompositeExtract && (ids[x[3]] & (Constant | UniformValue))) ids[x[2]] |= UniformValue;
++            unsigned first = 0;
++            if (nonuniform_pure_op(op, &first) || (op == OpExtInst && len >= 6 && (first = 5))) {   // an extended instruction (GLSL.std.450: UMin): its operands after the set and the number
++                unsigned k = first;
++                while (k < len && x[k] < bound && (ids[x[k]] & (Constant | UniformValue))) k++;
++                if (k == len) ids[x[2]] |= UniformValue;
++            }
+             if ((ids[x[2]] & (Varying | Decorated)) == Varying) changed = 1;
+         }
+         i += len;
+@@ -1748,6 +1761,8 @@ done:
+     if (!*out_nw) { free(out.w); return NULL; }
+     return out.w;
+ }
++uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw) { return spv_array_nonuniform(w, nw, 0, binding_bits, out_nw); }
++uint32_t *vka_spv_pool_nonuniform(const uint32_t *w, size_t nw, uint32_t set, uint64_t binding_bits, size_t *out_nw) { return spv_array_nonuniform(w, nw, set, binding_bits, out_nw); }
+ 
+ int vka_spv_declares_int64(const uint32_t *w, size_t nw) {   // 1 = OpCapability Int64
+     if (nw < 5 || w[0] != 0x07230203) return 0;
+diff --git a/dm/gfx/vk_android/vka_spvpatch.h b/dm/gfx/vk_android/vka_spvpatch.h
+index 96d61df..5ce8c86 100644
+--- a/dm/gfx/vk_android/vka_spvpatch.h
++++ b/dm/gfx/vk_android/vka_spvpatch.h
+@@ -9,6 +9,11 @@ int vka_spv_uniform_image(uint32_t *w, size_t nw, unsigned image_binding, unsign
+                           unsigned buffer_binding, unsigned driver_row, unsigned align, unsigned count, int scalar, unsigned *offset);
+ // Mark dynamic reads of sampled-image/sampler arrays of set 0 selected by binding_bits.
+ uint32_t *vka_spv_sampled_nonuniform(const uint32_t *w, size_t nw, uint64_t binding_bits, size_t *out_nw);
++// The same for the texture and sampler pools (set `set`, the bindings of binding_bits: DMSH_VK_SET_POOL, DMSH_VK_POOL_TEX_BINDING and DMSH_VK_POOL_SAMP_BINDING), in
++// a module of any stage: a pool read whose texture or sampler ID is not a constant or computed from constants and uniform-block values (a pixel shader that picks
++// its texture per pixel) has its access chain, the handle loaded through it and the sampled image made of it decorated NonUniform. Without the decoration a driver
++// may read the descriptor once for all the invocations it runs together (Adreno: one pixel's texture over an 8x8 block). NULL with *out_nw 0 when no read needs it.
++uint32_t *vka_spv_pool_nonuniform(const uint32_t *w, size_t nw, uint32_t set, uint64_t binding_bits, size_t *out_nw);
+ // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
+ // to float: the shader then sees the integer register bits Maxwell's fetch gives an integer format. A malloc'd copy (*out_nw words), or NULL with the reason in err
+ uint32_t *vka_spv_vin_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);
+diff --git a/dm/gfx/vk_android/vka_shader.c b/dm/gfx/vk_android/vka_shader.c
+index 493762e..8b1db4f 100644
+--- a/dm/gfx/vk_android/vka_shader.c
++++ b/dm/gfx/vk_android/vka_shader.c
+@@ -625,6 +625,18 @@ int vka_depth_copy_module(const vka_shlib *lib, const dmsh_vk_entry *e) {
+            b[1].binding == 257 && b[1].kind == DMSH_VK_KIND_TEX && b[1].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+ }
+ 
++// A pool read at a texture or sampler ID that can differ between the invocations a driver runs together (vka_spv_pool_nonuniform) is decorated NonUniform, in every
++// stage. A game that draws many materials with one draw works the ID out per invocation (Monster Hunter Stories 3: from a storage buffer at an index of the pixel's,
++// in 11,054 of its 11,057 pixel shaders with pool reads), and Vulkan lets a driver read a descriptor array once for a group of invocations unless the access says
++// NonUniform: Adreno runs fragments in waves of 8x8 pixels, so where two materials met, a wave took the texture of one of its pixels for all of them, and which
++// one changed with the frame's jitter (rows of small blinking blocks along the boundary). Turnip then reads the descriptor per fragment (ir3's non-uniform flag on
++// the sample instruction), at no cost measured: a 57.1 ms GPU frame at the start of that game's first field, 57.6 without. Needs
++// shaderSampledImageArrayNonUniformIndexing; a device without it keeps its modules. DM_VK_POOL_NONUNIFORM (restart; default 1): 0 = the modules as the library has them
++static int pool_nonuniform_on(void) {
++    if (!VKA_ENV("DM_VK_POOL_NONUNIFORM", 1)) return 0;
++    if (!V.sampled_nonuniform) { static _Atomic int said; if (!atomic_exchange(&said, 1)) VLOG("pool reads: no shaderSampledImageArrayNonUniformIndexing, so no NonUniform decoration"); return 0; }
++    return 1;
++}
+ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, size_t *nb, char *err, size_t errn) {
+     if (vka_depth_copy_module(L, e)) {
+         static const uint32_t code[] =
+@@ -660,6 +672,14 @@ static uint32_t *lib_words(const vka_shlib *L, const dmsh_vk_entry *e, const dms
+             *nb = out_nw * 4;
+         }
+     }
++    if (w && e && pool_nonuniform_on()) {
++        size_t out_nw; uint32_t *fixed = vka_spv_pool_nonuniform(w, *nb / 4, DMSH_VK_SET_POOL, 1u << DMSH_VK_POOL_TEX_BINDING | 1u << DMSH_VK_POOL_SAMP_BINDING, &out_nw);
++        if (fixed) {
++            static _Atomic int n;
++            if (atomic_fetch_add(&n, 1) < 4) VLOG("shader %016llx: pool reads at an ID that is not uniform decorated NonUniform (DM_VK_POOL_NONUNIFORM)", (unsigned long long)e->key);
++            free(w); w = fixed; *nb = out_nw * 4;
++        }
++    }
+     if (w && V.memu && e && e->stage == DMSH_VK_STAGE_FS && (e->flags & DMSH_VK_F_MESH_PRIM)) {
+         size_t on = 0; char e2[160]; uint32_t *o = vka_memu_fs_flat(w, *nb / 4, &on, e2, sizeof e2);
+         if (o) { free(w); w = o; *nb = on * 4; }
+diff --git a/dm/host/tests/t_android_spv_pool_nonuniform.c b/dm/host/tests/t_android_spv_pool_nonuniform.c
+new file mode 100644
+index 0000000..5eaddab
+--- /dev/null
++++ b/dm/host/tests/t_android_spv_pool_nonuniform.c
+@@ -0,0 +1,187 @@
++// Texture and sampler pool reads at an index that differs between invocations (vka_spvpatch.c): vka_spv_pool_nonuniform decorates the accesses of the pool arrays
++// (the set and bindings it is given: DMSH_VK_SET_POOL, bindings 0 and 1) NonUniform where the index is neither a constant nor computed from constants and
++// uniform-block values, in any stage, and leaves a module alone that reads the pools at constant or uniform indices, one whose arrays are in another set or at other
++// bindings, and one already decorated. Adreno reads a descriptor array once for a whole wave unless the access is NonUniform, so a pixel shader that picks its
++// texture per pixel draws one pixel's texture over an 8x8 block. Optional spirv-val validation of the modules built here; no game data.
++#include "../../gfx/vk_android/vka_spvpatch.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++static int fails, have_val;
++#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
++#define ADD(...) do { const uint32_t a_[] = {__VA_ARGS__}; memcpy(w + n, a_, sizeof a_); n += sizeof a_ / sizeof *a_; } while (0)
++#define OP(op, len) ((uint32_t)(len) << 16 | (op))
++enum { V13 = 0x00010300, BOUND = 80 };
++enum { T_VOID = 1, T_FN, T_FLOAT, T_V4, T_V2, T_INT, T_UINT, T_BOOL, T_IMG, T_SMP, T_SIMG, C_LEN, T_AIMG, T_ASMP, P_AIMG, P_ASMP, P_IMG, P_SMP, TEX, SMP, P_IN, IN_IDX,
++       P_OUT, OUT, T_BLK, P_BLK, UBO, P_UINT, C_0, C_3, C_MASK, C_MAX, C_F0, C_UV, GLSL, MAIN = 40, ENTRY,
++       U_PTR = 50, U_VAL, V_VAL, IDX_T, IDX_S, CLAMPED, COND, PICK, T_PTR, T_VAL, S_PTR, S_VAL, SI, COL };
++// How the two pool indices are made
++enum { IDX_CONST, IDX_UNIFORM, IDX_UNIFORM_CLAMPED, IDX_SELECT_UNIFORM, IDX_VARYING, IDX_SELECT_VARYING, IDX_SAMPLER_VARYING };
++enum { POOL_SET = 1, POOL_BITS = 3 };   // DMSH_VK_SET_POOL; DMSH_VK_POOL_TEX_BINDING and DMSH_VK_POOL_SAMP_BINDING as bits
++
++// A pixel shader that samples texture[i] with sampler[j] of two descriptor arrays (8 elements each) at (set_t, bind_t) and (set_s, bind_s). i and j are, by `how`: the
++// constant 3; a word of a uniform block; that word masked and clamped with UMin (as the translator writes a pool read); a select between that word and the constant
++// on a condition that the word decides; a flat pixel input; the same select on a condition that the input decides; the constant for the texture and the input for
++// the sampler
++static size_t module(uint32_t *w, int how, uint32_t set_t, uint32_t bind_t, uint32_t set_s, uint32_t bind_s) {
++    size_t n = 0;
++    ADD(0x07230203, V13, 0, BOUND, 0);
++    ADD(OP(17, 2), 1);                                                                    // Shader
++    ADD(OP(11, 6), GLSL, 0x4c534c47, 0x6474732e, 0x3035342e, 0);                          // OpExtInstImport "GLSL.std.450"
++    ADD(OP(14, 3), 0, 1);                                                                 // Logical GLSL450
++    ADD(OP(15, 7), 4, MAIN, 0x6e69616d, 0, IN_IDX, OUT);                                  // Fragment "main"
++    ADD(OP(16, 3), MAIN, 7);                                                              // OriginUpperLeft
++    ADD(OP(71, 4), TEX, 34, set_t); ADD(OP(71, 4), TEX, 33, bind_t);
++    ADD(OP(71, 4), SMP, 34, set_s); ADD(OP(71, 4), SMP, 33, bind_s);
++    ADD(OP(71, 4), IN_IDX, 30, 0); ADD(OP(71, 3), IN_IDX, 14);                            // Location 0, Flat
++    ADD(OP(71, 4), OUT, 30, 0);
++    ADD(OP(71, 3), T_BLK, 2); ADD(OP(72, 5), T_BLK, 0, 35, 0);                            // Block, member 0 at offset 0
++    ADD(OP(71, 4), UBO, 34, 0); ADD(OP(71, 4), UBO, 33, 5);
++    ADD(OP(19, 2), T_VOID); ADD(OP(33, 3), T_FN, T_VOID); ADD(OP(22, 3), T_FLOAT, 32);
++    ADD(OP(23, 4), T_V4, T_FLOAT, 4); ADD(OP(23, 4), T_V2, T_FLOAT, 2);
++    ADD(OP(21, 4), T_INT, 32, 1); ADD(OP(21, 4), T_UINT, 32, 0); ADD(OP(20, 2), T_BOOL);
++    ADD(OP(25, 9), T_IMG, T_FLOAT, 1, 0, 0, 0, 1, 0);                                     // a sampled 2D image
++    ADD(OP(26, 2), T_SMP); ADD(OP(27, 3), T_SIMG, T_IMG);
++    ADD(OP(43, 4), T_UINT, C_LEN, 8);
++    ADD(OP(28, 4), T_AIMG, T_IMG, C_LEN); ADD(OP(28, 4), T_ASMP, T_SMP, C_LEN);
++    ADD(OP(32, 4), P_AIMG, 0, T_AIMG); ADD(OP(32, 4), P_ASMP, 0, T_ASMP);
++    ADD(OP(32, 4), P_IMG, 0, T_IMG); ADD(OP(32, 4), P_SMP, 0, T_SMP);
++    ADD(OP(59, 4), P_AIMG, TEX, 0); ADD(OP(59, 4), P_ASMP, SMP, 0);
++    ADD(OP(32, 4), P_IN, 1, T_UINT); ADD(OP(59, 4), P_IN, IN_IDX, 1);
++    ADD(OP(32, 4), P_OUT, 3, T_V4); ADD(OP(59, 4), P_OUT, OUT, 3);
++    ADD(OP(30, 3), T_BLK, T_UINT); ADD(OP(32, 4), P_BLK, 2, T_BLK); ADD(OP(59, 4), P_BLK, UBO, 2);
++    ADD(OP(32, 4), P_UINT, 2, T_UINT);
++    ADD(OP(43, 4), T_INT, C_0, 0); ADD(OP(43, 4), T_UINT, C_3, 3); ADD(OP(43, 4), T_UINT, C_MASK, 7); ADD(OP(43, 4), T_UINT, C_MAX, 7);
++    ADD(OP(43, 4), T_FLOAT, C_F0, 0); ADD(OP(44, 5), T_V2, C_UV, C_F0, C_F0);
++    ADD(OP(54, 5), T_VOID, MAIN, 0, T_FN);
++    ADD(OP(248, 2), ENTRY);
++    ADD(OP(65, 5), P_UINT, U_PTR, UBO, C_0); ADD(OP(61, 4), T_UINT, U_VAL, U_PTR);        // the uniform block's word
++    ADD(OP(61, 4), T_UINT, V_VAL, IN_IDX);                                                // the pixel's input
++    uint32_t it = C_3, is = C_3;
++    if (how == IDX_UNIFORM) it = is = U_VAL;
++    else if (how == IDX_UNIFORM_CLAMPED) {
++        ADD(OP(199, 5), T_UINT, IDX_T, U_VAL, C_MASK);                                    // OpBitwiseAnd
++        ADD(OP(12, 7), T_UINT, CLAMPED, GLSL, 38, IDX_T, C_MAX);                          // UMin
++        it = is = CLAMPED;
++    } else if (how == IDX_SELECT_UNIFORM) {
++        ADD(OP(170, 5), T_BOOL, COND, U_VAL, C_3);                                        // OpIEqual
++        ADD(OP(169, 6), T_UINT, PICK, COND, U_VAL, C_3);                                  // OpSelect
++        ADD(OP(12, 7), T_UINT, CLAMPED, GLSL, 38, PICK, C_MAX);
++        it = is = CLAMPED;
++    } else if (how == IDX_VARYING) {
++        ADD(OP(199, 5), T_UINT, IDX_T, V_VAL, C_MASK);
++        ADD(OP(12, 7), T_UINT, CLAMPED, GLSL, 38, IDX_T, C_MAX);
++        it = is = CLAMPED;
++    } else if (how == IDX_SELECT_VARYING) {
++        ADD(OP(170, 5), T_BOOL, COND, V_VAL, C_3);
++        ADD(OP(169, 6), T_UINT, PICK, COND, U_VAL, C_3);
++        ADD(OP(12, 7), T_UINT, CLAMPED, GLSL, 38, PICK, C_MAX);
++        it = is = CLAMPED;
++    } else if (how == IDX_SAMPLER_VARYING) {
++        ADD(OP(199, 5), T_UINT, IDX_S, V_VAL, C_MASK);
++        is = IDX_S;
++    }
++    ADD(OP(65, 5), P_IMG, T_PTR, TEX, it); ADD(OP(61, 4), T_IMG, T_VAL, T_PTR);
++    ADD(OP(65, 5), P_SMP, S_PTR, SMP, is); ADD(OP(61, 4), T_SMP, S_VAL, S_PTR);
++    ADD(OP(86, 5), T_SIMG, SI, T_VAL, S_VAL);                                             // OpSampledImage
++    ADD(OP(88, 7), T_V4, COL, SI, C_UV, 2, C_F0);                                         // OpImageSampleExplicitLod Lod 0
++    ADD(OP(62, 3), OUT, COL);
++    ADD(OP(253, 1)); ADD(OP(56, 1));
++    return n;
++}
++static void val(const uint32_t *w, size_t n, const char *what) {
++    if (!have_val) return;
++    char path[] = "/tmp/t_pool_nu_XXXXXX"; int fd = mkstemp(path);
++    if (fd < 0) return;
++    FILE *f = fdopen(fd, "wb"); fwrite(w, 4, n, f); fclose(f);
++    char cmd[256]; snprintf(cmd, sizeof cmd, "spirv-val --target-env vulkan1.1 %s", path);
++    CHECK(system(cmd) == 0, "spirv-val: %s", what); remove(path);
++}
++// 1 when id carries a NonUniform decoration in module w
++static int nonuniform(const uint32_t *w, size_t n, uint32_t id) {
++    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16)
++        if ((w[i] & 0xffff) == 71 && (w[i] >> 16) == 3 && w[i + 1] == id && w[i + 2] == 5300) return 1;
++    return 0;
++}
++static int count_nonuniform(const uint32_t *w, size_t n) {
++    int c = 0;
++    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) c += (w[i] & 0xffff) == 71 && w[i + 2] == 5300;
++    return c;
++}
++static int has_cap(const uint32_t *w, size_t n, uint32_t cap) {
++    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) if ((w[i] & 0xffff) == 17 && w[i + 1] == cap) return 1;
++    return 0;
++}
++// The pool rewrite of the module built with those arguments (NULL when it has nothing to do), the source validated first
++static uint32_t *pool(int how, uint32_t set_t, uint32_t bind_t, uint32_t set_s, uint32_t bind_s, size_t *on, const char *what) {
++    static uint32_t w[1024]; size_t n = module(w, how, set_t, bind_t, set_s, bind_s);
++    val(w, n, what);
++    *on = 0;
++    return vka_spv_pool_nonuniform(w, n, POOL_SET, POOL_BITS, on);
++}
++
++int main(void) {
++    have_val = system("spirv-val --version >/dev/null 2>&1") == 0;
++    size_t on = 0; uint32_t *x;
++    // A pixel shader that picks its texture and sampler per pixel: both accesses, what is loaded through them and the sampled image made of them are NonUniform
++    x = pool(IDX_VARYING, 1, 0, 1, 1, &on, "a per-pixel index");
++    CHECK(x && on, "a pool read at a per-pixel index is rewritten");
++    if (x) {
++        CHECK(nonuniform(x, on, T_PTR) && nonuniform(x, on, T_VAL), "the texture's access and the texture are NonUniform");
++        CHECK(nonuniform(x, on, S_PTR) && nonuniform(x, on, S_VAL), "the sampler's access and the sampler are NonUniform");
++        CHECK(nonuniform(x, on, SI), "the sampled image is NonUniform");
++        CHECK(count_nonuniform(x, on) == 5, "nothing else is decorated (%d decorations)", count_nonuniform(x, on));
++        CHECK(has_cap(x, on, 5301) && has_cap(x, on, 5307), "ShaderNonUniform and SampledImageArrayNonUniformIndexing are declared");
++        val(x, on, "the rewritten per-pixel read");
++        size_t again = 1; uint32_t *y = vka_spv_pool_nonuniform(x, on, POOL_SET, POOL_BITS, &again);
++        CHECK(!y && !again, "a module already decorated is left alone"); free(y);
++        free(x);
++    }
++    // A select between a uniform value and a constant on a per-pixel condition is per-pixel too
++    x = pool(IDX_SELECT_VARYING, 1, 0, 1, 1, &on, "a per-pixel select");
++    CHECK(x && nonuniform(x, on, SI) && count_nonuniform(x, on) == 5, "a pool read at a per-pixel select of two handles is rewritten");
++    if (x) val(x, on, "the rewritten per-pixel select");
++    free(x);
++    // Only the sampler picked per pixel: the texture's own access stays as it is, the sampled image is NonUniform
++    x = pool(IDX_SAMPLER_VARYING, 1, 0, 1, 1, &on, "a per-pixel sampler");
++    CHECK(x && nonuniform(x, on, S_PTR) && nonuniform(x, on, S_VAL) && nonuniform(x, on, SI), "a per-pixel sampler index is rewritten");
++    CHECK(x && !nonuniform(x, on, T_PTR) && !nonuniform(x, on, T_VAL), "the texture read at a constant index is not decorated");
++    if (x) val(x, on, "the rewritten per-pixel sampler");
++    free(x);
++    // Indices every invocation of a draw shares need nothing: a constant, a uniform block's word, and that word masked and clamped as the translator writes a pool read
++    x = pool(IDX_CONST, 1, 0, 1, 1, &on, "a constant index");
++    CHECK(!x && !on, "a pool read at a constant index is left alone"); free(x);
++    x = pool(IDX_UNIFORM, 1, 0, 1, 1, &on, "a uniform index");
++    CHECK(!x && !on, "a pool read at a uniform block's word is left alone"); free(x);
++    x = pool(IDX_UNIFORM_CLAMPED, 1, 0, 1, 1, &on, "a clamped uniform index");
++    CHECK(!x && !on, "a pool read at a uniform block's word, masked and clamped, is left alone"); free(x);
++    x = pool(IDX_SELECT_UNIFORM, 1, 0, 1, 1, &on, "a uniform select");
++    CHECK(!x && !on, "a pool read at a select of two handles on a condition the uniform block decides is left alone"); free(x);
++    // Only the pools: arrays of another set, or at other bindings of the pool set, are not this function's
++    x = pool(IDX_VARYING, 0, 0, 0, 1, &on, "set 0");
++    CHECK(!x && !on, "arrays in set 0 are left alone"); free(x);
++    x = pool(IDX_VARYING, 1, 2, 1, 3, &on, "set 1, bindings 2 and 3");
++    CHECK(!x && !on, "arrays at other bindings of the pool set are left alone"); free(x);
++    // The draw set's function keeps to set 0
++    { static uint32_t w[1024]; size_t n = module(w, IDX_VARYING, 1, 0, 1, 1); on = 1;
++      x = vka_spv_sampled_nonuniform(w, n, 3, &on);
++      CHECK(!x && !on, "vka_spv_sampled_nonuniform does not take the pool set"); free(x);
++      n = module(w, IDX_VARYING, 0, 0, 0, 1);
++      x = vka_spv_sampled_nonuniform(w, n, 3, &on);
++      CHECK(x && nonuniform(x, on, SI), "vka_spv_sampled_nonuniform still takes set 0"); free(x);
++      n = module(w, IDX_UNIFORM_CLAMPED, 0, 0, 0, 1);
++      x = vka_spv_sampled_nonuniform(w, n, 3, &on);
++      CHECK(!x && !on, "vka_spv_sampled_nonuniform leaves a masked and clamped uniform index alone too"); free(x);
++      // No pool binding asked for, and broken input
++      n = module(w, IDX_VARYING, 1, 0, 1, 1);
++      on = 1; x = vka_spv_pool_nonuniform(w, n, POOL_SET, 0, &on); CHECK(!x && !on, "no binding: nothing to do"); free(x);
++      on = 1; CHECK(!vka_spv_pool_nonuniform(NULL, 0, POOL_SET, POOL_BITS, &on) && !on, "no module");
++      on = 1; CHECK(!vka_spv_pool_nonuniform(w, 4, POOL_SET, POOL_BITS, &on) && !on, "a header only");
++      uint32_t m = w[0]; w[0] = 0x12345678; on = 1; CHECK(!vka_spv_pool_nonuniform(w, n, POOL_SET, POOL_BITS, &on) && !on, "a wrong magic number"); w[0] = m;
++      w[n - 12] = 0;   // the sample instruction's first word: an instruction of length 0
++      on = 1; x = vka_spv_pool_nonuniform(w, n, POOL_SET, POOL_BITS, &on); CHECK(!x && !on, "a broken instruction: nothing returned"); free(x); }
++    printf("t_android_spv_pool_nonuniform: %s (spirv-val %s)\n", fails ? "FAILED" : "ok", have_val ? "enabled" : "unavailable");
++    return fails != 0;
++}
+diff --git a/dm/host/tests/Makefile b/dm/host/tests/Makefile
+index 8c08990..775e697 100644
+--- a/dm/host/tests/Makefile
++++ b/dm/host/tests/Makefile
+@@ -117,6 +117,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_touch_pa
+ 	$(B)/t_android_spv_ps_dedup
+ 	$(B)/t_android_spv_cs_dedup
+ 	$(B)/t_android_spv_subgroup_quad
++	$(B)/t_android_spv_pool_nonuniform
+ 	$(B)/t_android_imgmem
+ 	$(B)/t_android_zshare
+ 	$(B)/t_android_texlimit
+@@ -957,6 +958,9 @@ $(B)/t_android_spv_cs_dedup: t_android_spv_cs_dedup.c $(VKA)/vka_spvpatch.c $(VK
+ run: $(B)/t_android_spv_subgroup_quad
+ $(B)/t_android_spv_subgroup_quad: t_android_spv_subgroup_quad.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_subgroup_quad.c $(VKA)/vka_spvpatch.c
++run: $(B)/t_android_spv_pool_nonuniform
++$(B)/t_android_spv_pool_nonuniform: t_android_spv_pool_nonuniform.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h | $(B)
++	$(CLANG) -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I.. -o $@ t_android_spv_pool_nonuniform.c $(VKA)/vka_spvpatch.c
+ # The replay's SPIR-V rewrite of integer-fed vertex inputs (vka_spvpatch.c): the selftest's vertex shader, validated by spirv-val when it is on the PATH; DM_VK_SPV_DIR=<.spv folder> adds those modules
+ $(B)/t_android_spvpatch: t_android_spvpatch.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_selftest_spv.h $(VKA)/vka_depthcopy_spv.h | $(B)
+ 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
+diff --git a/docs/env_switches.tsv b/docs/env_switches.tsv
+index 3730463..becdb8b 100644
+--- a/docs/env_switches.tsv
++++ b/docs/env_switches.tsv
+@@ -849,6 +849,7 @@ DM_VK_PLACE_SHADER_POOLS	switch	`1` (Android, read once, default 0 for every gam
+ DM_VK_POOL_EAGER	switch	`1` (Android, live, default 0; experimental) before taking the texture pool readbacks that are done, the recording thread waits (at most the hang time) for the oldest one already queued, so a texture read only through the pool gets its image about one submission after its first read instead of however many the CPU is ahead (black frames on a loading spike); off by default: the wait stalls recording on frames that are already long, not measured on a device (`vka_tex.c` pfb_consume_locked)
+ DM_VK_POOL_FB	switch	`0` (Android, restart, default 1) the GPU no longer reports the texture IDs shaders read through the texture pool: every module made gets code that sets a bit per ID it reads there (`vka_spvpatch.c vka_spv_pool_fb`, a bitmap at set 2 binding 0), read back after each submission (`vka_tex.c` "Texture pool reads"), so a texture read only through the pool is made when first read and kept while read; with `0` such a texture reads zeros, as in 0.2.2-0.2.7 ([rendering.md](reference/rendering.md#textures-read-only-through-the-pool-were-never-made-android))
+ DM_VK_POOL_FB_EARLY	diagnostic	`0` (Android, read when a module is made, default 1) no pixel module that reports its pool reads gets EarlyFragmentTests; its depth and stencil tests then run after shading (its stores would otherwise run for fragments the test kills), slower where the test culls much
++DM_VK_POOL_NONUNIFORM	switch	`0` (Android, restart, default 1) the library's modules keep their texture and sampler pool reads as they are. On, a pool read (the arrays at set 1, bindings 0 and 1) whose texture or sampler ID is not a constant or computed from constants and uniform-block values has its access chain, the handle loaded through it and the sampled image made of it decorated `NonUniform` when the module is made (`vka_spv_pool_nonuniform`), in every stage; needs `shaderSampledImageArrayNonUniformIndexing` (a device without it keeps its modules and says so once in the log). Without the decoration a driver may read the descriptor once for the invocations it runs together: on Adreno a pixel shader that picks its texture per pixel drew one pixel's texture over 8x8 blocks where two materials met, and the blocks blinked with the frame's jitter ([Pool reads at a per-pixel ID without NonUniform (Android)](reference/shaders.md#pool-reads-at-a-per-pixel-id-without-nonuniform-android))
+ DM_VK_POOL_SLOT_BIND	diagnostic	`1` (Android, live, off) a direct texture or image binding writes its own view (its shape and class) into the pool table's slot, as before 2026-11-10; by default a slot holds the texture's own view and is written only when that changes (`vka_tex.c` "What each slot of the pool tables holds"): an A/B for Mario Kart World's lost device with GPU waits on
+ DM_VK_PREFAULT	diagnostic	`0` (Android, restart, on) placed maps are not faulted in after placing; a diagnostic to measure whether the driver needs it
+ DM_VK_PREPARE	switch	`0` (Android, restart, 1) no boot hold: the prewarm list (`vk_pipelines-<driver>.keys` and the profile's seed, `dm/games/<id>/vk_prewarm.bin`) is made beside the game instead of before it goes on. With the hold, the frame path's first pipeline after the prewarm threads start waits until they are done, the player skips (the launcher's compiling-shaders screen), or `DM_VK_PREPARE_MAX_S` passes; `prepare: the game goes on (…)` logs how long and how many
+diff --git a/docs/advanced_settings.tsv b/docs/advanced_settings.tsv
+index 71654c1..55fbb2f 100644
+--- a/docs/advanced_settings.tsv
++++ b/docs/advanced_settings.tsv
+@@ -851,6 +851,7 @@ DM_VK_PLACE_SHADER_POOLS	developer	Memory			text			both
+ DM_VK_POOL_EAGER	developer	Graphics			text			both							
+ DM_VK_POOL_FB	developer	Memory			text			both							
+ DM_VK_POOL_FB_EARLY	developer	Diagnostics			text			both							
++DM_VK_POOL_NONUNIFORM	developer	Graphics			text		1 (a shader that picks its texture per pixel reads it per pixel)	both							
+ DM_VK_POOL_SLOT_BIND	developer	Diagnostics			text			both							
+ DM_VK_PREFAULT	developer	Diagnostics			text			both							
+ DM_VK_PREPARE	developer	Graphics			text		1: the game waits at its start until the pipelines of earlier runs are made	both							
+diff --git a/docs/reference/shaders.md b/docs/reference/shaders.md
+index 142725b..d1ffe68 100644
+--- a/docs/reference/shaders.md
++++ b/docs/reference/shaders.md
+@@ -1806,6 +1806,17 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
+ - **Check:** Orbitals on the AYN Thor (Turnip T30): in the replay of a capture of its first room, the dots in the pipes' base colour 4,576 → 0 (the same shuffles turned into quad swaps by hand removed them first, before the general rewrite); in the game, the ceiling pipes at the start of play clean, frame time as before (53-57 ms).
+ - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md#found-on-this-game).
+ 
++### Pool reads at a per-pixel ID without NonUniform (Android)
++
++- **Symptom:** (Android, Turnip) rows of small dark or light blocks where two materials of one draw meet (the edge of snow against grass, the edge of a shadow on the ground): about 8 pixels of the render target wide, 4 to 8 high, one every 16 pixels, and blinking while the camera and the scene stand still. The rest of the picture is right.
++- **Cause:** a pool read indexes two descriptor arrays, the texture pool (set 1, binding 0: 1,048,576 sampled images) and the sampler pool (binding 1: 4,096 samplers), with the texture and sampler ID of the handle. A game that draws many materials with one draw works the handle out per invocation: Monster Hunter Stories 3's material shaders load it from a storage buffer at an index that comes from a pixel input (`0054d0cc6c72ea3b`), and others `OpSelect` between two handles (`f320bd51175c4096`). Vulkan lets an implementation take a descriptor array's index as the same for every invocation it runs together unless the access is decorated `NonUniform`, and the library's modules carry no such decoration on their pool reads (the open point of [Arrays of 8,192 handles in a uniform buffer](#arrays-of-8192-handles-in-a-uniform-buffer-android)). Adreno shades fragments in waves of 8x8 pixels, so a wave that straddled two materials sampled one of its pixels' textures for all of them, and which one changed with the frame's jitter. The same cause, in another descriptor array, as the dark 8x8 blocks of [another game's shadow maps](../../dm/games/0100F7E00C70E000/README.md).
++- **How it was found:** that note and the open point, after the blocks stayed with each of the per-warp rules off (`DM_VK_PS_DEDUP_ONE_LANE=0`, `DM_VK_CS_DEDUP_ONE_LANE=0`, `DM_VK_PS_DEDUP_QUAD=0`), with the one compute shader of 16x16 workgroups that works in tiles of that size (`c9946eed657d40bd`) run as one-invocation subgroups, and with a full barrier after every dispatch (`DM_VK_DISPATCH_ORDER=1`, set live in the field).
++- **Fix:** general, in the replay: when a module is made from the library (`vka_shader.c` `lib_words`), `vka_spv_pool_nonuniform` (`dm/gfx/vk_android/vka_spvpatch.c`) decorates each pool read whose ID is not a constant or computed from constants and uniform-block values: the access chain, the handle loaded through it, and the `OpSampledImage` or `OpImage` made of it, with `ShaderNonUniform`, `SampledImageArrayNonUniformIndexing` and `SPV_EXT_descriptor_indexing` declared. Every stage; needs `shaderSampledImageArrayNonUniformIndexing` (a device without it keeps its modules and says so once). No library rebuild. It is the rewrite the compute loader already gives the c2 handle arrays of set 0 (`vka_spv_sampled_nonuniform`), now for a set and bindings of the caller's; both now also take as uniform a select and a `GLSL.std.450` function of constants and uniform values (the translator clamps a pool ID with `UMin`), comparisons and logic among them. `DM_VK_POOL_NONUNIFORM=0` (restart) leaves the modules as built.
++- **Cost:** none measured on Turnip, which reads the descriptor per fragment through a flag on its sample instruction (`IR3_INSTR_NONUNIF`), not a loop: at the start of Monster Hunter Stories 3's first field the GPU frame is 57.1 ms with the decoration (57.6 without, 17.1 and 17.0 frames a second). Nearly every shader of the game with a pool read is decorated, since their IDs come out of storage buffers: 11,054 of its 11,057 pixel shaders with pool reads, 1,874 of 1,925 compute, 1,459 of 1,464 vertex, all 173 mesh, 27 tessellation evaluation and 1 geometry (14,588 modules). The first start after the change compiles every pipeline again (the boot hold for the 982 pipelines of the prewarm list: 254 s on the first start, 22 s on the second, under a second from the third).
++- **Check:** `dm/host/tests/t_android_spv_pool_nonuniform.c` (a per-pixel ID, a per-pixel select of two handles, a per-pixel sampler ID alone; a constant, a uniform-block word, that word masked and clamped, and a select on a uniform condition left alone; other sets and bindings left alone; modules validated with `spirv-val`). On the game's library, 584 of the 14,588 rewritten modules through `spirv-val`: none that was valid before is invalid after (11 are rejected before the rewrite too). On the AYN Thor (Adreno 740, Turnip 27.0.0), standing at the start of the first field, 16 captures a second apart: the rows of blocks are gone, and the share of the picture's pixels that flip by more than 30 three times or more goes from 0.7 % to 0.3 %, what is left being the character's own idle animation and leaves (in the lower half of the picture outside the character's column, up to 2.9 % of a region's pixels before and 0.0 % in every region after). Persona 3 Reload (74 of its compute shaders decorated, no pixel shader): its first room after a load looks as before and runs at 33.0 frames a second (GPU 29.6 ms; 31.9 and 30.6 on a build without this rewrite and the per-warp rules).
++- **Not checked:** Qualcomm's proprietary driver; a device without the feature; the picture in motion (only standing still); games other than these two.
++- **Found on:** [Monster Hunter Stories 3: Twisted Reflection](../../dm/games/0400D1E0237CC000/README.md).
++
+ ### An early discard ahead of implicit derivatives (Android)
+ 
+ - **Symptom:** (Android, Turnip and Qualcomm's proprietary driver) alpha-tested cut-outs (foliage's leaves) sample far too coarse a mip: mips 5-11 where 0-1 is right, so the cut-out's alpha is lost; on Turnip the picture also changes from run to run. No validation error.
+@@ -1885,7 +1896,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
+ - **Symptom:** (Android) characters and props draw as black silhouettes or lose ambient light. The log has `[RED] vk: shader …: more than 512 descriptors; skipped`. Only the first 16 messages are printed, while every draw or dispatch with such a shader is skipped.
+ - **Cause:** upstream nxnative's translator sizes Ryujinx's texture array from a game uniform buffer (`BindlessToArray` over c[3..16], `fp_t2d_cb12_0`) to every handle 64 KiB holds, 8,192 (`Program.cs` `QueryTextureArrayLengthFromBuffer`, for Kirby Air Riders' light probes at element 390), where it was 32 ([An array of handles in a uniform buffer](#an-array-of-handles-in-a-uniform-buffer)). The Metal build turns such an array into a table the host fills (`dmsh_build.py` `pool_arrays`); the Vulkan library kept it a descriptor array (`tex_ubo`, count 8,192), which the replay walks one descriptor per element and refuses past 512 a stage (`vka_bind.c` `vka_walk`). Raising the limit is no fix: three such arrays are 24,576 descriptors a draw, far past push descriptors.
+ - **Fix:** a Vulkan chain change, no ABI change. `vk_android_build.py` `ubo_table_specs` picks the sampled and combined arrays of 33 or more uniform-buffer handles, and `vk_android_spv.py` `ubo_handle_tables` makes the shader read the table itself: each access chain into the array and its load become a load of the handle word at byte off + 8 k of the slot's block (the translator's own `<stage>_c<n>`, or a new one), its texture ID indexing the texture pool (set 1 binding 0) and its sampler ID (the same word's high 12 bits, a constant ID, or one sampler word ORed in) the sampler pool, joined by `OpSampledImage` before each use. The records are then an ordinary `CBUF`, `TEX_POOL` and `SAMP_POOL`; the replay reports the pool reads as any pool read's ([texture pool reads](rendering.md)). Images and buffer textures stay at 32 elements in the translator and keep their descriptors.
+-- **Open:** like every pool read on the Vulkan replay, the IDs index the pool table as the game wrote them, without the bound pool's base: right for a game's first texture and sampler pool only. Pool reads carry no `NonUniform` decoration.
++- **Open:** like every pool read on the Vulkan replay, the IDs index the pool table as the game wrote them, without the bound pool's base: right for a game's first texture and sampler pool only. (Pool reads at an ID that is not uniform are decorated `NonUniform` by the replay when the module is made: [Pool reads at a per-pixel ID without NonUniform](#pool-reads-at-a-per-pixel-id-without-nonuniform-android).)
+ - **Found on:** [Nintendo Switch 2 Welcome Tour](../../dm/games/040057C02159A000/README.md#found-on-this-game): 416 of its 6,754 shaders, 807 such arrays, all pixel shaders (the visitors and the information desk); with the translator at upstream 8d62601f.
+ - **Mixed banks:** [Kirby Air Riders](../../dm/games/040077201BE50000/README.md#found-on-this-game) stores its texture handles in a game uniform buffer and binds the sampler for the entire array in the driver's c2 separate-sampler table. The packed sampler bank in the SPIR-V resource name made the Vulkan decoder leave the array in set 0. The Vulkan converter now recognizes this bank pair and the generated shader reads the sampler word from c2 before indexing the sampler pool.
+ - **Check:** `dm/gfx/tests/test_vk_ubo_tables.py` (spirv-val, and the handle words run on the generated code).
+@@ -1895,7 +1906,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
+ - **Symptom:** (Android) the shader library build reports `reflection failed` with `more than 64 bindings in one stage` for a few pixel shaders, which are left out of `dmsh_vk.lib`; their draws are missing on the phone.
+ - **Cause:** each stage has 64 bindings in set 0 (`DMSH_VK_STAGE_BINDINGS`); the replay keeps a stage's bindings in 64-bit masks (`vka_gkey.h` `tex_u` / `tex_s`, `vka_draw.c`), and the prewarm list's layout fingerprint depends on them, so the range cannot grow without an ABI change. A shader that samples many single textures whose handles are in the game's uniform buffers (`tex_ubo`, one descriptor each) beside its uniform buffers, storage buffers and the driver's blocks needs more (`vk_android_build.py` `place`). The Metal host's reflection has a limit of its own ([More than 64 bindings in one shader](#more-than-64-bindings-in-one-shader)).
+ - **Fix:** a Vulkan chain change, no ABI change. When a stage's set-0 records exceed the range, `vk_android_build.py` `pool_textures` reads enough of its single `tex_ubo` textures through the pools for the rest to fit (those whose uniform block the shader already reads first, so the handle word adds no binding, then those placed last), with the rewrite of [Arrays of 8,192 handles in a uniform buffer](#arrays-of-8192-handles-in-a-uniform-buffer-android): `vk_android_spv.py` `ubo_handle_tables` now also takes a single texture, whose loads become a load of its handle word at a constant offset of the slot's block, its texture ID indexing the texture pool and its sampler ID (the same word's high 12 bits, a constant ID, or the sampler word ORed in, as the replay's `TEX_UBO` with `SAMP_UBO` takes both IDs from the OR) the sampler pool. The records are classified and placed again: `CBUF`, `TEX_POOL` and `SAMP_POOL`, which the replay already binds and whose pool reads it reports as any pool read's (`vka_spvpatch.c` `vka_spv_pool_fb`). A shader that fits is unchanged, byte for byte; the reflection of one that moved textures has `tex_pool`, their number.
+-- **Open:** the moved textures carry [the arrays' open points](#arrays-of-8192-handles-in-a-uniform-buffer-android): pool IDs without the bound pool's base, no `NonUniform` decoration. A shader still over the range after every eligible texture has moved (one used other than by image instructions, or a stage short of `tex_ubo` textures) is still refused.
++- **Open:** the moved textures carry [the arrays' open point](#arrays-of-8192-handles-in-a-uniform-buffer-android): pool IDs without the bound pool's base. A shader still over the range after every eligible texture has moved (one used other than by image instructions, or a stage short of `tex_ubo` textures) is still refused.
+ - **Found on:** [Nintendo Switch 2 Welcome Tour](../../dm/games/040057C02159A000/README.md#found-on-this-game): 4 `bezel_pbr.bfsha` pixel shaders (`a10298c64adc742e`, `ed14fc9cb3dc26b0`, `4c224991581eec42`, `f3f20eed653bcb87`) with 66 to 69 set-0 records, up to 55 of them `tex_ubo`; 2 to 5 textures each now read the pools.
+ - **Check:** `dm/gfx/tests/test_vk_ubo_tables.py` (the single-texture cases).
+ 
+diff --git a/docs/agents/symptoms.md b/docs/agents/symptoms.md
+index 5cab1da..dd9e9c0 100644
+--- a/docs/agents/symptoms.md
++++ b/docs/agents/symptoms.md
+@@ -1458,6 +1458,7 @@ One line per symptom in the [subsystem references](../reference/): what you see
+ - (Android, Turnip) a render pass at twice the GPU time its draws should take, in a scene whose pixel shaders have only one or two shuffles each. Monster Hunter Stories 3 at the start of its first field: the 632x356 pass `c0:101 c1:101 d:126`, 30 draws that its mesh shaders make through compute, 12.4 ms of a 72.8 ms GPU frame. `DM_VK_GPUPROF_LIST=1` names those draws' pixel shaders by the mesh emulation's keys (the library's key XOR `VKA_MEMU_KEY_FS` XOR the primitive-ID location), so they are not in the library under the names it prints. → [A pixel shader's warp-uniform test, pinned to 64 lanes on Turnip](../reference/shaders.md#a-pixel-shaders-warp-uniform-test-pinned-to-64-lanes-on-turnip)
+ - (Android, Turnip) compute dispatches take a third or more of the GPU frame, the heaviest steps being runs of small dispatches of one shader. Monster Hunter Stories 3 at the start of its first field: 33 ms of a 73 ms GPU frame in dispatches, 6.1 ms of it 195 dispatches of `16a59c2a7337be50` and 2.3 ms three dispatches of `4ad0a9c639d5815e`. → [Per-warp reductions in a compute shader, through workgroup memory on Turnip](../reference/shaders.md#per-warp-reductions-in-a-compute-shader-through-workgroup-memory-on-turnip)
+ - (Android, Turnip) one pixel of each 2x2 quad along every triangle edge comes out wrong, as dotted lines that draw a mesh's triangles over its surface (Orbitals: its pipes and rocks "showing their polygons", white dots in the G-buffer's base colour). Mip level, filtering and the textures' content change nothing; the normals are clean. → [A pixel shader's derivative shuffles without its helper invocations (Android)](../reference/shaders.md#a-pixel-shaders-derivative-shuffles-without-its-helper-invocations-android)
++- (Android, Turnip) rows of small dark or light blocks where two materials of one draw meet (the edge of snow against grass, the edge of a shadow on the ground): about 8 pixels of the render target wide, 4 to 8 high, one every 16 pixels, and blinking while the camera and the scene stand still. The rest of the picture is right. → [Pool reads at a per-pixel ID without NonUniform (Android)](../reference/shaders.md#pool-reads-at-a-per-pixel-id-without-nonuniform-android)
+ - (Android, Turnip and Qualcomm's proprietary driver) alpha-tested cut-outs (foliage's leaves) sample far too coarse a mip: mips 5-11 where 0-1 is right, so the cut-out's alpha is lost; on Turnip the picture also changes from run to run. No validation error. → [An early discard ahead of implicit derivatives (Android)](../reference/shaders.md#an-early-discard-ahead-of-implicit-derivatives-android)
+ - (Android, Vulkan) the picture pixelated or smeared in blocks: the upscaled 3D image in strips about 16 pixels wide, each stretched from one column, on both the System driver and Turnip; the HUD and the scene before the upscaler (`--dump-gpu` of a frame replay) clean. Worse in dark scenes (Donkey Kong Bananza's opening, "smeared in blocks of about 8 pixels"). → [Warp gathers of the Ampere tensor instructions in a 64-lane subgroup](../reference/shaders.md#warp-gathers-of-the-ampere-tensor-instructions-in-a-64-lane-subgroup)
+ - `no resolved slot number`, the shader does not load; the translation has a 32-entry texture-pool array (`fp_t2d_cb0_40000000`, handle type Direct). → [Bindless handles through a loop phi](../reference/shaders.md#bindless-handles-through-a-loop-phi)
+diff --git a/dm/games/0400D1E0237CC000/README.md b/dm/games/0400D1E0237CC000/README.md
+index 5831126..2a648e0 100644
+--- a/dm/games/0400D1E0237CC000/README.md
++++ b/dm/games/0400D1E0237CC000/README.md
+@@ -12,4 +12,4 @@ The [manifest](pso_manifest.tsv) lists 1,505 upstream pipeline keys. Prepare mus
+ 
+ Verify the alias reservation, compute image bindings and the first rendered scene. Gameplay has yet to be verified here.
+ 
+-On an Adreno 740 with Turnip 27.0.0 the character creator draws (38 frames a second in Edit Ranger), the world loads, the opening plays (21 to 28 frames a second between one and two minutes after the creator's confirm) and play starts: the first field draws right and takes input, at 17 frames a second standing at its start (the GPU busy 58 ms a frame there: 27 ms in compute dispatches, 21 ms in render passes, 8 ms in steps with nothing recorded). The world load needs the culling passes' workgroups scheduled fairly ([Compute dispatches that wait on other workgroups never end on Turnip](../../../docs/reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)); `DM_VK_CS_FAIR=0` brings the hang back (17 s after the creator's confirm, on the same build). Three rules for shaders that work per warp give that frame rate on Turnip. The material pixel shaders' per-warp dedup passes run for a warp of one fragment ([Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip](../../../docs/reference/shaders.md#warp-dedup-loops-in-a-pixel-shader-pinned-to-64-lanes-on-turnip)): with `DM_VK_PS_DEDUP_ONE_LANE=0` the build that had only this rule stood at 9.0 frames a second at the field's start (a 110 ms GPU frame, 40 ms of it in one G-buffer pass of 29 draws that takes 2.2 ms with the rule) and at 13.5 with it, and on the build before the rule the same stretch of the opening ran at 14 to 22. So do the pixel shaders that test whether their warp holds one value ([A pixel shader's warp-uniform test, pinned to 64 lanes on Turnip](../../../docs/reference/shaders.md#a-pixel-shaders-warp-uniform-test-pinned-to-64-lanes-on-turnip)): the pass of the mesh shaders' draws 12.4 → 6.7 ms, 15.5 frames a second. Both kinds are rewritten as a subgroup of the fragment's own quad, so they keep their derivatives (`DM_VK_PS_DEDUP_QUAD`). The culling and binning compute shaders' per-warp reductions run as one invocation ([Per-warp reductions in a compute shader, through workgroup memory on Turnip](../../../docs/reference/shaders.md#per-warp-reductions-in-a-compute-shader-through-workgroup-memory-on-turnip)): 15.5 frames a second with `DM_VK_CS_DEDUP_ONE_LANE=0`, 17.0 with the rule. Edit Ranger is the same with and without the first rule (its two such shaders are named in the profile). A row of small dark squares shows on the ground near the field's start, with and without the rules, and the squares flicker (the rest of the picture holds still over a burst of 16 captures). Play beyond the first steps in the field has yet to be verified.
++On an Adreno 740 with Turnip 27.0.0 the character creator draws (38 frames a second in Edit Ranger), the world loads, the opening plays (21 to 28 frames a second between one and two minutes after the creator's confirm) and play starts: the first field draws right and takes input, at 17 frames a second standing at its start (the GPU busy 58 ms a frame there: 27 ms in compute dispatches, 21 ms in render passes, 8 ms in steps with nothing recorded). The world load needs the culling passes' workgroups scheduled fairly ([Compute dispatches that wait on other workgroups never end on Turnip](../../../docs/reference/shaders.md#compute-dispatches-that-wait-on-other-workgroups-never-end-on-turnip-android)); `DM_VK_CS_FAIR=0` brings the hang back (17 s after the creator's confirm, on the same build). Three rules for shaders that work per warp give that frame rate on Turnip. The material pixel shaders' per-warp dedup passes run for a warp of one fragment ([Warp dedup loops in a pixel shader, pinned to 64 lanes on Turnip](../../../docs/reference/shaders.md#warp-dedup-loops-in-a-pixel-shader-pinned-to-64-lanes-on-turnip)): with `DM_VK_PS_DEDUP_ONE_LANE=0` the build that had only this rule stood at 9.0 frames a second at the field's start (a 110 ms GPU frame, 40 ms of it in one G-buffer pass of 29 draws that takes 2.2 ms with the rule) and at 13.5 with it, and on the build before the rule the same stretch of the opening ran at 14 to 22. So do the pixel shaders that test whether their warp holds one value ([A pixel shader's warp-uniform test, pinned to 64 lanes on Turnip](../../../docs/reference/shaders.md#a-pixel-shaders-warp-uniform-test-pinned-to-64-lanes-on-turnip)): the pass of the mesh shaders' draws 12.4 → 6.7 ms, 15.5 frames a second. Both kinds are rewritten as a subgroup of the fragment's own quad, so they keep their derivatives (`DM_VK_PS_DEDUP_QUAD`). The culling and binning compute shaders' per-warp reductions run as one invocation ([Per-warp reductions in a compute shader, through workgroup memory on Turnip](../../../docs/reference/shaders.md#per-warp-reductions-in-a-compute-shader-through-workgroup-memory-on-turnip)): 15.5 frames a second with `DM_VK_CS_DEDUP_ONE_LANE=0`, 17.0 with the rule. Edit Ranger is the same with and without the first rule (its two such shaders are named in the profile). Its shaders pick their textures per pixel through the pools, which needs the reads decorated `NonUniform` ([Pool reads at a per-pixel ID without NonUniform](../../../docs/reference/shaders.md#pool-reads-at-a-per-pixel-id-without-nonuniform-android)): with `DM_VK_POOL_NONUNIFORM=0`, or on a build before the rewrite, rows of small blinking blocks show along the edges of snow and of shadows on the field's ground. Play beyond the first steps in the field has yet to be verified.
